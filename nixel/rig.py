@@ -70,12 +70,56 @@ def channels_for(scheme: str, layout, ref_electrode: int | None = None, subset=N
     raise ValueError(scheme)
 
 
+def decode_frames(frames, keep_data=True, default_width=0, default_fs=0.0):
+    """(host_t, raw BroadbandFrame bytes) list -> arrays. Module-level so it can run in a worker process."""
+    from synapse.api.datatype_pb2 import BroadbandFrame
+
+    n = len(frames)
+    seq, ts, ht, lens, rows = np.zeros(n, np.int64), np.zeros(n, np.int64), np.zeros(n), np.zeros(n, int), []
+    fs = 0.0
+    for i, (t, raw) in enumerate(frames):
+        f = BroadbandFrame.FromString(raw)
+        seq[i], ts[i], ht[i], lens[i] = f.sequence_number, f.timestamp_ns, t, len(f.frame_data)
+        fs = f.sample_rate_hz or fs
+        if keep_data:
+            rows.append(np.asarray(f.frame_data, np.int32))
+    width = int(np.bincount(lens).argmax()) if n else default_width
+    data = (np.stack([r if len(r) == width else np.full(width, np.iinfo(np.int32).min, np.int32) for r in rows])
+            if keep_data and n else np.zeros((0, width), np.int32))
+    return data, seq, ts, ht, fs or default_fs, lens
+
+
+def _tap_reader_proc(uri, tap_name, q, stop_evt, block_s):
+    """Child process: read raw frames off the tap and ship them in batches. Its own interpreter, so nothing the parent
+    does (decode, encode, upload) can starve it of the GIL; ZMQ's receive buffer only holds ~1000 frames (33 ms at
+    30 kHz), so a reader thread that waits on the GIL loses frames."""
+    from synapse.client.taps import Tap
+
+    tap = Tap(uri)
+    ok = tap.connect(tap_name)
+    q.put(("ok", bool(ok)))
+    if not ok:
+        return
+    batch, last = [], time.time()
+    try:
+        while not stop_evt.is_set():
+            raw = tap.read(timeout_ms=50)
+            if raw:
+                batch.append((time.time(), raw))
+            if batch and time.time() - last >= block_s:
+                q.put(("frames", batch))
+                batch, last = [], time.time()
+        if batch:
+            q.put(("frames", batch))
+    finally:
+        tap.disconnect()
+        q.put(("done", None))
+
+
 class Rig:
     """Interface the tests use. SynapseRig = real hardware, sim.SimRig = dry run."""
     regs = None
     peripheral_id = None
-    cfg = None
-    log = print
 
     def info(self) -> dict: ...
     def configure(self, cfg: BBConfig) -> tuple[bool, str, dict]: ...
@@ -83,46 +127,30 @@ class Rig:
     def stop(self) -> bool: ...
     def state(self) -> str: ...
     def capture(self, seconds: float, hook=None, keep_data=True) -> Capture: ...
+    def stream(self, seconds: float, on_block, block_s: float = 0.25): ...
     def impedance(self, electrode_ids: list[int]): ...
     def self_test(self) -> dict: ...
     def settings_schema(self) -> list[dict]: ...
     def taps(self) -> list[dict]: ...
     def close(self): ...
 
-    def wait_running(self, timeout_s: float = 10.0, poll_s: float = 0.25) -> bool:
-        """Poll until the device reports kRunning (the SciFi can take a moment after start)."""
-        t0 = time.time()
-        while True:
-            if self.state() == "kRunning":
-                return True
-            if time.time() - t0 >= timeout_s:
-                return False
-            time.sleep(poll_s)
 
-    def ensure_running(self, bb: BBConfig | None = None, timeout_s: float = 10.0) -> bool:
-        """Toggle the device back on if something (probe, a stop, a reset) left it stopped.
-        Uses `bb`, else the last accepted config. Returns True once the device is kRunning."""
-        if self.state() == "kRunning" and (bb is None or bb == self.cfg):
-            return True
-        cfg = bb or self.cfg
-        if cfg is None:
-            return False
-        if self.cfg != cfg or self.state() not in ("kStopped", "kRunning"):
-            ok, msg, _ = self.configure(cfg)
-            if not ok:
-                self.log(f"ensure_running: configure rejected: {msg}")
-                return False
-        for attempt in range(2):
-            if self.start() and self.wait_running(timeout_s):
-                if attempt:
-                    self.log("ensure_running: device came up on retry")
-                return True
-            ok, msg, _ = self.configure(cfg)        # retry once from a fresh configure
-            if not ok:
-                self.log(f"ensure_running: re-configure rejected: {msg}")
-                return False
-        self.log(f"ensure_running: device state {self.state()} after start")
+class UnreachableRig(Rig):
+    """Stand-in when the SciFi can't be opened, so `triage` can still record why."""
+
+    def __init__(self, uri, err):
+        from .regs import NullPort
+
+        self.uri, self.err, self.regs = uri, err, NullPort()
+
+    def info(self):
+        return {}
+
+    def stop(self):
         return False
+
+    def close(self):
+        pass
 
 
 class SynapseRig(Rig):
@@ -136,7 +164,11 @@ class SynapseRig(Rig):
         inf = self.dev.info()
         if inf is None:
             raise ConnectionError(f"No response from Synapse device at {uri}")
-        self.peripheral_id = rcfg.get("peripheral_id") or self._find_peripheral(inf)
+        self.peripheral_error = None
+        try:
+            self.peripheral_id = rcfg.get("peripheral_id") or self._find_peripheral(inf)
+        except RuntimeError as e:              # SciFi answers but doesn't list the NYX1: keep going so triage can say so
+            self.peripheral_id, self.peripheral_error = None, str(e)
         self.regs = make_port(regs_cfg, self.dev)
         self.cfg: BBConfig | None = None
 
@@ -157,6 +189,17 @@ class SynapseRig(Rig):
 
         inf = self.dev.info()
         return MessageToDict(inf, preserving_proto_field_name=True) if inf is not None else {}
+
+    def device_lsb_uv(self) -> float | None:
+        """Input-referred µV per code the firmware reports for the running broadband node (what synapsectl writes as lsb_uv)."""
+        from synapse.api.node_pb2 import NodeType
+
+        inf = self.dev.info()
+        for n in (inf.status.signal_chain.nodes if inf else []):
+            if n.type == NodeType.kBroadbandSource:
+                v = n.broadband_source.status.electrode.lsb_uV
+                return float(v) if v else None
+        return None
 
     def state(self) -> str:
         inf = self.dev.info()
@@ -222,11 +265,8 @@ class SynapseRig(Rig):
     def capture(self, seconds, hook=None, keep_data=True) -> Capture:
         """Read BroadbandFrames for `seconds`. A reader thread drains the tap so ZMQ never backs up;
         `hook(t_elapsed)` runs in the calling thread (e.g. to step a test DAC) and may return a label."""
-        from synapse.api.datatype_pb2 import BroadbandFrame
         from synapse.client.taps import Tap
 
-        if not self.ensure_running():
-            raise RuntimeError(f"device not running (state {self.state()}) and could not be restarted")
         tap = Tap(self.uri)
         if not tap.connect(self._broadband_tap()):
             raise RuntimeError("tap connect failed")
@@ -251,19 +291,56 @@ class SynapseRig(Rig):
         stop.set()
         th.join(2)
         tap.disconnect()
-        n = len(frames)
-        seq, ts, ht, lens, rows = np.zeros(n, np.int64), np.zeros(n, np.int64), np.zeros(n), np.zeros(n, int), []
-        fs = 0.0
-        for i, (t, raw) in enumerate(frames):
-            f = BroadbandFrame.FromString(raw)
-            seq[i], ts[i], ht[i], lens[i] = f.sequence_number, f.timestamp_ns, t, len(f.frame_data)
-            fs = f.sample_rate_hz or fs
-            if keep_data:
-                rows.append(np.asarray(f.frame_data, np.int32))
-        width = int(np.bincount(lens).argmax()) if n else 0
-        data = (np.stack([r if len(r) == width else np.full(width, np.iinfo(np.int32).min, np.int32) for r in rows])
-                if keep_data and n else np.zeros((0, width), np.int32))
-        return Capture(data, seq, ts, ht, fs or (self.cfg.sample_rate_hz if self.cfg else 0), lens, events, seconds)
+        return self._decode(frames, keep_data, events, seconds)
+
+    def _decode(self, frames, keep_data=True, events=(), wall_s=0.0) -> Capture:
+        data, seq, ts, ht, fs, lens = decode_frames(frames, keep_data, self.cfg.n_channels if self.cfg else 0,
+                                                    self.cfg.sample_rate_hz if self.cfg else 0.0)
+        return Capture(data, seq, ts, ht, fs, lens, list(events), wall_s)
+
+    def stream(self, seconds, on_block, block_s=0.25):
+        """Continuous capture for streaming: a child process reads the tap, this process decodes and calls
+        on_block(Capture) (chunking, encoding, spooling, uploading all happen here). Measured against Synapse's simulator
+        at 30 kHz x 32 ch on 2 cores: a reader *thread* lost 0.2-0.8 % of frames whenever this process was busy;
+        the reader process loses none."""
+        import multiprocessing as mp
+        import queue as _q
+
+        ctx = mp.get_context("spawn")
+        q, stop = ctx.Queue(), ctx.Event()
+        proc = ctx.Process(target=_tap_reader_proc, args=(self.uri, self._broadband_tap(), q, stop, block_s), daemon=True)
+        proc.start()
+        kind, ok = q.get(timeout=30)
+        if not ok:
+            raise RuntimeError("tap connect failed")
+        w, fs0 = (self.cfg.n_channels, self.cfg.sample_rate_hz) if self.cfg else (0, 0.0)
+
+        def handle(batch):
+            data, seq, ts, ht, fs, lens = decode_frames(batch, True, w, fs0)
+            on_block(Capture(data, seq, ts, ht, fs, lens, [], block_s))
+
+        t0 = time.time()
+        try:
+            while time.time() - t0 < seconds:
+                try:
+                    kind, batch = q.get(timeout=0.5)
+                except _q.Empty:
+                    continue
+                if kind == "frames":
+                    handle(batch)
+        finally:
+            stop.set()
+            end = time.time() + 15
+            while time.time() < end:
+                try:
+                    kind, batch = q.get(timeout=1)
+                except _q.Empty:
+                    continue
+                if kind == "frames":
+                    handle(batch)
+                elif kind == "done":
+                    break
+            proc.join(5)
 
     # -- queries --
     def _query(self, **kw):

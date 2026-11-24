@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       tests:
-        description: "Tests to run (space separated: probe noise throughput impedance)"
-        default: "probe noise throughput"
+        description: "Tests (space separated): triage probe noise throughput impedance offsets spurs crosstalk freqresp linearity stream"
+        default: "triage probe noise throughput"
       medium:
         description: "Array medium label (dry, PBS, ...)"
         default: "dry"
@@ -51,7 +51,7 @@ jobs:
       - name: Job summary
         if: always()
         run: |
-          for f in results/*/summary.md; do
+          for f in results/*/reports/*/summary.md; do
             [ -f "$f" ] || continue
             echo "## ${f#results/}" >> "$GITHUB_STEP_SUMMARY"
             cat "$f" >> "$GITHUB_STEP_SUMMARY"

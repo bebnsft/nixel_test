@@ -6,15 +6,17 @@
   python run.py noise                      # shorted-input noise (on-chip short / same-electrode / as-is)
   python run.py throughput                 # sequence integrity, timing, known patterns if registers
   python run.py impedance --medium PBS     # all 512 electrodes, repeats, QC map
+  python run.py offsets spurs crosstalk    # offset map (+ dead-chip triage), tones + PSD, correlation (+ DAC crosstalk)
+  python run.py freqresp linearity         # band edges (noise shape; + test-DAC steps), transfer curve (registers)
+  python run.py stream                     # SciFi -> chunks -> emulated uplink -> dummy cloud
+  python run.py stream --source synthetic  # same, with generated frames: no chip (or no SciFi) needed
   python run.py all
 Dry run: add --sim  (and --sim-no-regs to see what happens without register access)
 """
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import json
-import shutil
 import sys
 import traceback
 from pathlib import Path
@@ -24,9 +26,9 @@ import yaml
 from nixel.context import Ctx
 from nixel.layout import Layout
 from nixel.meter import make_meter
+from nixel_data.store import Session, _cap_summary as store_caps
 
-TESTS = ["probe", "power", "noise", "throughput", "impedance"]
-NEEDS_RUNNING = {"power", "noise", "throughput"}     # impedance stops the device on purpose
+TESTS = ["triage", "probe", "power", "noise", "throughput", "impedance", "offsets", "spurs", "crosstalk", "freqresp", "linearity", "stream"]
 
 
 def main():
@@ -34,15 +36,21 @@ def main():
     ap.add_argument("tests", nargs="+", choices=TESTS + ["all"])
     ap.add_argument("--config", default="config.yaml")
     ap.add_argument("--uri")
-    ap.add_argument("--sim", action="store_true")
+    ap.add_argument("--sim", action="store_true", help="simulated SciFi + NYX1")
+    ap.add_argument("--source", choices=["device", "sim", "synthetic"], default="device",
+                    help="synthetic = simulated device used only as a frame source (for `stream` without a chip)")
     ap.add_argument("--sim-no-regs", action="store_true", help="simulate firmware without register access")
     ap.add_argument("--sim-no-same-electrode", action="store_true")
+    ap.add_argument("--sim-fault", choices=["no_frames", "flat", "no_peripheral"], help="rehearse triage on a broken sim chip")
     ap.add_argument("--medium", help="impedance/noise medium label (dry, PBS, ...)")
     ap.add_argument("--repeats", type=int)
     ap.add_argument("--quick", action="store_true", help="short captures and fewer sweep points")
     ap.add_argument("--yes", action="store_true", help="don't pause for setup prompts")
+    ap.add_argument("--notes", help="free-text note stored in the session manifest")
     a = ap.parse_args()
 
+    if a.source in ("sim", "synthetic"):
+        a.sim = True
     cfg = yaml.safe_load(open(a.config))
     if a.uri:
         cfg["synapse"]["uri"] = a.uri
@@ -59,24 +67,39 @@ def main():
         from nixel.sim import SimRig
 
         rig = SimRig(cfg, layout, regs_available=not a.sim_no_regs, same_electrode_ok=not a.sim_no_same_electrode,
-                     medium={"dry": "dry"}.get(cfg["impedance"]["medium"].lower(), "pbs"))
+                     medium={"dry": "dry"}.get(cfg["impedance"]["medium"].lower(), "pbs"), fault=a.sim_fault)
     else:
         from nixel.rig import SynapseRig
 
-        rig = SynapseRig(cfg["synapse"]["uri"], cfg["synapse"], cfg["registers"])
+        try:
+            rig = SynapseRig(cfg["synapse"]["uri"], cfg["synapse"], cfg["registers"])
+        except Exception as e:                       # unreachable, or no NYX1 peripheral: triage still reports it
+            if "triage" not in tests:
+                raise
+            from nixel.rig import UnreachableRig
 
-    root = Path("results")
+            rig = UnreachableRig(cfg["synapse"]["uri"], e)
+        if getattr(rig, "peripheral_error", None) and "triage" not in tests:
+            print(f"SciFi reachable but no NYX1 peripheral: {rig.peripheral_error}\nRun `python run.py triage` to record it.")
+            sys.exit(2)
+
+    root = Path(cfg.get("results_root", "results"))
     root.mkdir(exist_ok=True)
     caps_file = root / ("capabilities_latest_sim.json" if a.sim else "capabilities_latest.json")
-    stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S") + ("_sim" + ("_noregs" if a.sim_no_regs else "") if a.sim else "")
+    caps = json.loads(caps_file.read_text()) if caps_file.exists() else {}
+    info = rig.info()
+    device = {k: info.get(k) for k in ("name", "serial", "firmware_version", "synapse_version")}
+    device["peripheral_id"] = rig.peripheral_id
+    tag = ("synthetic" if a.source == "synthetic" else "sim" + ("-noregs" if a.sim_no_regs else "")) if a.sim else ""
+    session = Session.create(root, device, caps, cfg, notes=a.notes or "", tag=tag)
+    print(f"session {session.id} -> {session.path}")
     status = {}
     try:
         for t in tests:
-            out = root / f"{stamp}_{t}"
-            out.mkdir(parents=True, exist_ok=True)
-            caps = json.loads(caps_file.read_text()) if caps_file.exists() and t != "probe" else {}
             if t != "probe" and not caps:
-                print(f"[{t}] no capabilities file yet — run `probe` first for best results; continuing with config values")
+                print(f"[{t}] no capabilities file yet; run `probe` first for best results. Continuing with config values.")
+            run = session.new_run(t, **({"medium": cfg["impedance"]["medium"]} if t == "impedance" else {}))
+            out = run.report_dir
             logf = open(out / "log.txt", "w")
 
             def log(msg, _f=logf):
@@ -84,23 +107,25 @@ def main():
                 _f.write(msg + "\n")
                 _f.flush()
 
-            ctx = Ctx(cfg=cfg, rig=rig, layout=layout, out=out, sim=a.sim, log=log, caps=caps, yes=a.yes)
+            ctx = Ctx(cfg=cfg, rig=rig, layout=layout, out=out, sim=a.sim, log=log, caps=caps, yes=a.yes, run=run,
+                      source=a.source if a.source != "device" or not a.sim else "sim")
             ctx.meter = make_meter(cfg["meter"], rig, a.sim) if t == "power" else None
-            log(f"===== {t} -> {out}")
+            log(f"===== {t} ({run.id}) -> {out}")
             mod = __import__(f"nixel.tests.{t}", fromlist=["run"])
+            st = "error"
             try:
-                if t in NEEDS_RUNNING:      # probe ends with the device stopped; bring it back up first
-                    rig.log = log
-                    ctx.ensure_running(ctx.bb())
                 mod.run(ctx)
-                status[t] = "ok"
+                st = "ok"
                 if t == "probe":
-                    shutil.copy(out / "capabilities.json", caps_file)
+                    caps = json.loads((out / "capabilities.json").read_text())
+                    caps["session_id"] = session.id
+                    caps_file.write_text(json.dumps(caps, indent=1))
+                    session.manifest["capabilities"] = store_caps(caps)
             except KeyboardInterrupt:
-                status[t] = "interrupted"
+                st = "interrupted"
                 raise
             except Exception as e:
-                status[t] = f"ERROR: {e}"
+                st = f"error: {e}"
                 log(traceback.format_exc())
             finally:
                 regs = rig.regs
@@ -108,15 +133,21 @@ def main():
                     (out / "register_writes.csv").write_text(
                         "t,op,addr,value\n" + "\n".join(f"{x[0]:.3f},{x[1]},0x{x[2]:02X},0x{x[3]:04X}" for x in regs.log))
                     regs.log.clear()
-                (out / "config_used.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+                try:
+                    run.finish("ok" if st == "ok" else st)
+                except Exception as e:               # schema violation etc.: keep the run, mark it
+                    log(traceback.format_exc())
+                    session._entry(run.id).update(status=f"table error: {e}")
+                    session.save()
+                status[t] = session._entry(run.id)["status"]
                 logf.close()
     finally:
         try:
-            rig.close()          # always leave the device stopped; next configure restores everything
+            rig.close()          # always leave the device stopped; the next configure restores everything
         except Exception:
             pass
         print("\n" + "\n".join(f"{k:11s} {v}" for k, v in status.items()))
-        print(f"results in {root}/{stamp}_*")
+        print(f"session folder: {session.path}")
     return 0 if status and all(v == "ok" for v in status.values()) else 1   # non-zero so CI marks the job failed
 
 
@@ -126,6 +157,13 @@ def quicken(cfg):
     cfg["noise"].update(capture_s=10, sweep={"gain": [25.0], "bandwidth": [[3.8, 1450]]})
     cfg["throughput"].update(capture_s=10, channel_counts=[256], pattern_capture_s=5)
     cfg["impedance"]["repeats"] = 2
+    cfg["offsets"].update(gains=[25.0, 100.0], capture_s=3, settle_s=1)
+    cfg["spurs"].update(capture_s=10)
+    cfg["crosstalk"].update(capture_s=8, dac_capture_s=5)
+    cfg["freqresp"].update(bandwidths=[[3.8, 1450]], noise_capture_s=8, step_capture_s=5)
+    cfg["linearity"].update(gains=[25.0], output_fractions=[0.1, 0.3, 0.6, 0.9, 1.3])
+    cfg["stream"].update(duration_s=20, chunk_s=5, control_capture_s=5,
+                         scenarios=[{"name": "lan"}, {"name": "uplink-20mbps-outage", "mbps": 20, "latency_ms": 30, "outage": [8, 5]}])
 
 
 if __name__ == "__main__":

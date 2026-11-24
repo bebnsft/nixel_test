@@ -50,6 +50,11 @@ class Layout:
         p, l = self.split(eid)
         return p * 64 + l // 2
 
+    def rc_of(self, eid: int) -> tuple[int, int, int]:
+        """(panel, row, col) of an electrode on its panel's grid."""
+        p, l = self.split(eid)
+        return (p, *local_to_rc(l))
+
     def is_lfp(self, eid: int) -> bool:
         return self.split(eid)[1] < 8
 

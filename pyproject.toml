@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nixel-test"
+version = "0.2.0"
+description = "NYX1-512 (Nixel) characterization on SciFi 2: bench tests (nixel) + data package (nixel_data)"
+requires-python = ">=3.9"
+dependencies = [
+  "numpy>=1.24", "scipy>=1.10", "pandas>=1.5", "pyarrow>=12", "h5py>=3.8", "matplotlib>=3.7", "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+bench = ["science-synapse>=2.10"]     # talk to the SciFi
+nwb = ["pynwb>=2.5"]                  # NWB export
+sql = ["duckdb>=0.9"]                 # SQL across sessions
+cloud = ["boto3>=1.28"]               # s3:// sinks for the stream test
+dev = ["pytest>=7"]
+all = ["nixel-test[bench,nwb,sql,cloud,dev]"]
+
+[project.scripts]
+nixel-data = "nixel_data.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["nixel*", "nixel_data*"]

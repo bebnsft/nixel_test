@@ -51,8 +51,10 @@ class SimPort(RegisterPort):
 
 
 class SimRig(Rig):
-    def __init__(self, cfg: dict, layout, regs_available=True, same_electrode_ok=True, medium="pbs", seed=7, log=print):
+    def __init__(self, cfg: dict, layout, regs_available=True, same_electrode_ok=True, medium="pbs", seed=7, log=print,
+                 fault: str | None = None):
         self.c, self.layout, self.log, self.medium = cfg, layout, log, medium
+        self.fault = fault          # None | "no_frames" | "flat" | "no_peripheral"  (to rehearse triage)
         self.rng = np.random.default_rng(seed)
         self.peripheral_id = 100
         self.same_electrode_ok = same_electrode_ok
@@ -73,18 +75,38 @@ class SimRig(Rig):
         self.shorts |= {e + 1 for e in self.shorts}
         self._drift = 0.0
         self._imp_fail_once = True
+        # 1.1 additions (plausible, not silicon): offsets, mild compression, common-mode noise, spurs, crosstalk
+        self.adc_off_v = self.rng.normal(0, 8e-3, 512)                 # constant part at the ADC
+        self.in_off_v = self.rng.normal(0, 15e-6, 512)                 # part that scales with gain
+        self.railed = int(self.rng.choice([e for e in range(0, 512, 2) if e not in self.dead | self.noisy]))   # a measured (even) electrode
+        self.adc_off_v[self.railed] = 0.74                             # one channel parked near the rail
+        self.a3 = 0.01                                                  # cubic compression: 1 % at half-scale swing
+        self.cm_white_v = 1.5e-6                                        # shared supply/reference noise, input-referred rms
+        self.spur_cm = [(1170.0, 0.8e-6), (60.0, 0.5e-6)]               # (Hz, amplitude) on every channel
+        self.spur_panel = (2, 2730.0, 0.6e-6)                           # panel 2 only
+        self.xt_db = (-52.0, -66.0)                                     # victim coupling near / far from LFP rows
 
     # ---------------- "firmware": Synapse config -> registers
     def info(self):
+        per = [] if self.fault == "no_peripheral" else [{"name": "NYX1-512 (sim)", "vendor": "Science Corporation", "peripheral_id": 100, "type": 1}]
         return {"name": "SimSciFi2", "serial": "SIM0001", "firmware_version": 1, "synapse_version": 2,
-                "peripherals": [{"name": "NYX1-512 (sim)", "vendor": "Science Corporation", "peripheral_id": 100, "type": 1}],
+                "peripherals": per,
                 "status": {"state": self._state, "power": {"battery_level_percent": 88.0, "is_charging": False}}}
 
     def state(self):
         return self._state
 
+    def device_lsb_uv(self):
+        """Firmware-style nominal LSB (assumes datasheet gain; ignores per-channel mismatch)."""
+        if self._state != "kRunning" or not self.cfg:
+            return None
+        g = nyx1.GAIN_CAP_VV[self._fw["gc"]]
+        return ADC_FS_V / 2 ** self.cfg.bit_width / g * 1e6
+
     def configure(self, cfg: BBConfig):
         self.stop()
+        if self.fault == "no_peripheral":
+            return False, "peripheral 100 not found (sim fault)", {}
         fs, bits = cfg.sample_rate_hz, cfg.bit_width
         if bits > np.log2(160e6 / fs) + 1e-9 or bits < 10 or fs > 32000:
             return False, f"unsupported sample_rate/bit_width {fs} Hz / {bits} b", {}
@@ -169,11 +191,18 @@ class SimRig(Rig):
         return [{"name": "broadband_source_1", "endpoint": "tcp://sim:5555", "message_type": "synapse.BroadbandFrame", "tap_type": 1}]
 
     def capture(self, seconds, hook=None, keep_data=True) -> Capture:
-        if not self.ensure_running():
-            raise RuntimeError("not running")
         c = self.cfg
+        if self._state != "kRunning" or c is None:
+            raise RuntimeError("not running")
         seconds = min(seconds, self.c.get("sim_max_capture_s", 3.0))
         fs, n_ch = c.sample_rate_hz, c.n_channels
+        if self.fault == "no_frames":
+            z = np.zeros(0, np.int64)
+            return Capture(np.zeros((0, n_ch), np.int32), z, z, np.zeros(0), fs, z, [], seconds)
+        if self.fault == "flat":
+            n = int(seconds * fs)
+            return Capture(np.zeros((n, n_ch), np.int32), np.arange(1, n + 1), (np.arange(n) * 1e9 / fs).astype(np.int64),
+                           time.time() + np.arange(n) / fs, fs, np.full(n, n_ch), [], seconds)
         n = int(seconds * fs)
         t = np.arange(n) / fs
         events, vtest = [], np.zeros(n)
@@ -186,7 +215,7 @@ class SimRig(Rig):
             vtest[k:k + block] = (self.reg[nyx1.VTEST] - self.reg[nyx1.VREF_TEST]) * nyx1.DAC_UV_PER_CODE * 1e-6
         r = self.reg
         mode = r[nyx1.MODE_SELECT_HS]
-        drop_p = 1e-6 + max(0.0, (self.mbps() - 60) / 150) * 0.05
+        drop_p = 1e-7 + max(0.0, (self.mbps() - 60) / 150) * 0.05
         keep = self.rng.random(n) > drop_p
         seq = np.arange(1, n + 1)[keep]
         ts = (1e9 * t[keep] + self.rng.normal(0, 2e3, keep.sum())).astype(np.int64)
@@ -202,23 +231,34 @@ class SimRig(Rig):
         lna = nyx1.decode_s_lna(r[nyx1.S_LNA_SPIKE])
         G = lna["gain_vv"]
         f_hp, f_lp = hp_corner(lna["gain_cap"], lna["hp"]), LP_HZ.get(lna["lp"], 13489)
-        sw = r[nyx1.S_SW_SPIKE]
-        shorted = (sw >> 11) & 0x1F == nyx1.SPE["sub"] or any(e == ref for _, e, ref in c.channels)
-        test_route = (sw >> 11) & 0x1F == nyx1.SPE["elt_glb1"]
+
+        def route(sw):
+            src = (sw >> 11) & 0x1F
+            return src == nyx1.SPE["sub"], src == nyx1.SPE["elt_glb1"]
+
+        routes = {True: route(r[nyx1.S_SW_LFP]), False: route(r[nyx1.S_SW_SPIKE])}
+        any_test = routes[True][1] or routes[False][1]
         e_n = 10 ** np.interp(np.log10(G), np.log10([12.5, 200]), np.log10([330e-9, 55e-9]))
         nyq = fs / 2 * 0.999
         sos_lp = signal.butter(2, min(f_lp, nyq * 0.98), "low", fs=fs, output="sos")
         b_hp, a_hp = signal.butter(1, max(f_hp, 0.05), "high", fs=fs)
         cpv = 2 ** c.bit_width / ADC_FS_V
+        cm = self.rng.normal(0, self.cm_white_v, n) + sum(a * np.sin(2 * np.pi * f0 * t + 0.3) for f0, a in self.spur_cm)
+        p_sp, f_sp, a_sp = self.spur_panel
         data = np.zeros((n, n_ch), np.int32)
         for k, (_, e, ref) in enumerate(c.channels):
             el = e - self.layout.offset
             if el in self.dead:
                 data[:, k] = 0
                 continue
+            lfp = self.layout.is_lfp(e)
+            shorted, test_route = routes[lfp]
+            shorted = shorted or e == ref
             white = self.rng.normal(0, e_n * np.sqrt(fs / 2), n)
             flicker = signal.lfilter([1], [1, -0.995], self.rng.normal(0, e_n * np.sqrt(fs / 2) * 0.05, n))
-            v = white + flicker
+            v = white + flicker + cm
+            if el // 128 == p_sp:
+                v = v + a_sp * np.sin(2 * np.pi * f_sp * t)
             if el in self.noisy:
                 v *= 5
             if not shorted and not test_route:
@@ -228,12 +268,48 @@ class SimRig(Rig):
                     v += 2e-3 * np.sin(2 * np.pi * 60 * t) + self.rng.normal(0, 200e-6, n)
             if test_route:
                 v = v + vtest
+            elif any_test:                                          # victim: coupling from the driven test bus
+                near = (el % 128) < 20
+                v = v + vtest * 10 ** (self.xt_db[0 if near else 1] / 20)
             v = signal.lfilter(b_hp, a_hp, signal.sosfilt(sos_lp, v))
-            out = v * G * self.gain_mm[el] * cpv
+            out_v = v * G * self.gain_mm[el]
+            out_v = out_v - self.a3 * out_v ** 3 / (ADC_FS_V / 2) ** 2
+            out_v = out_v + self.adc_off_v[el] + G * self.in_off_v[el]
+            out = out_v * cpv
             out[0::2] += self.pp_off[el]
             data[:, k] = np.clip(np.round(out), -2 ** (c.bit_width - 1), 2 ** (c.bit_width - 1) - 1)
         data = data[keep]
         return Capture(data, seq, ts, t[keep], fs, np.full(len(seq), n_ch), events, seconds)
+
+    def stream(self, seconds, on_block, block_s=0.25):
+        """Real-time synthetic frames (cheap Gaussian codes, true sequence/timestamps, the same drop model as capture):
+        exercises the streaming path at the configured rate without a chip."""
+        c = self.cfg
+        if self._state != "kRunning" or c is None:
+            raise RuntimeError("not running")
+        fs, n_ch = c.sample_rate_hz, c.n_channels
+        if self.fault == "no_frames":
+            time.sleep(seconds)
+            return
+        drop_p = 1e-7 + max(0.0, (self.mbps() - 60) / 150) * 0.05
+        t0, made, seq0 = time.monotonic(), 0, getattr(self, "_seq_next", 1)
+        while True:
+            el = time.monotonic() - t0
+            if el >= seconds:
+                break
+            n = int(min(el + block_s, seconds) * fs) - made
+            if n > 0:
+                data = self.rng.normal(0, 20, (n, n_ch)).astype(np.int32)
+                keep = self.rng.random(n) > drop_p
+                idx = np.arange(made, made + n)[keep]
+                seq = seq0 + idx
+                ts = (idx * 1e9 / fs).astype(np.int64)
+                now = time.time()
+                ht = now - (made + n - 1 - idx) / fs
+                on_block(Capture(data[keep], seq, ts, ht, fs, np.full(len(seq), n_ch), [], n / fs))
+                made += n
+            time.sleep(max(0.0, block_s - ((time.monotonic() - t0) - el)))
+        self._seq_next = seq0 + made
 
     def impedance(self, electrode_ids):
         batch = 16

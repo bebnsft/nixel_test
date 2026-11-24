@@ -20,6 +20,21 @@ class Ctx:
     caps: dict = field(default_factory=dict)
     yes: bool = False
     notes: list = field(default_factory=list)
+    run: object = None              # nixel_data.store.Run — tables + raw recordings go here
+    source: str = "device"          # device | sim | synthetic
+
+    def note(self, msg: str):
+        self.notes.append(msg)
+        if self.run is not None:
+            self.run.note(msg)
+
+    def config_cols(self, bb: BBConfig, rb: dict | None = None, swept: str = "") -> dict:
+        """Schema config columns for a row: requested + device read-back."""
+        rb = rb or {}
+        return {"config_key": bb.key(), "swept": swept, "gain_req": bb.gain, "gain_rb": rb.get("gain"),
+                "fs_hz": rb.get("sample_rate_hz") or bb.sample_rate_hz, "bit_width": rb.get("bit_width") or bb.bit_width,
+                "low_cutoff_rb_hz": rb.get("low_cutoff_hz"), "high_cutoff_rb_hz": rb.get("high_cutoff_hz"),
+                "n_channels": bb.n_channels}
 
     @property
     def regs(self):
@@ -50,25 +65,11 @@ class Ctx:
         if ok:
             ok = self.rig.start()
             msg = msg or ("" if ok else "start failed")
-        if ok and not self.rig.wait_running():
-            self.log(f"  device state {self.rig.state()} after start — toggling it back on")
-            ok = self.rig.ensure_running(bb)
-            if not ok:
-                msg = f"device state {self.rig.state()} after start"
         if ok and settle:
             self.settle()
+        if ok and self.rig.state() != "kRunning":
+            ok, msg = False, f"device state {self.rig.state()} after start"
         return ok, msg, rb
-
-    def ensure_running(self, bb: BBConfig | None = None, settle=True) -> bool:
-        """Turn the SciFi back on (last config, else baseline) if it isn't streaming."""
-        if self.rig.state() == "kRunning":
-            return True
-        self.log(f"device is {self.rig.state()} — toggling it back on")
-        ok = self.rig.ensure_running(bb or self.rig.cfg or self.bb())
-        if ok and settle:
-            self.settle()
-        self.log("  device running" if ok else f"  could not restart device (state {self.rig.state()})")
-        return ok
 
     def accepted(self, key: str, value) -> bool:
         """Use the probe's acceptance results when available, so sweeps skip values the device rejects."""
