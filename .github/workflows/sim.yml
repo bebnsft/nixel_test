@@ -1,0 +1,53 @@
+# Dry run of the whole suite on the simulated SciFi 2 + NYX1 rig. Runs on GitHub-hosted runners, no hardware needed.
+name: nixel-sim
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      quick:
+        description: "Short captures and fewer sweep points"
+        type: boolean
+        default: false
+
+jobs:
+  sim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          - { name: regs,              flags: "" }
+          - { name: no-regs,           flags: "--sim-no-regs" }
+          - { name: no-same-electrode, flags: "--sim-no-regs --sim-no-same-electrode" }
+    name: sim (${{ matrix.variant.name }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+
+      - name: Run suite (sim)
+        run: python run.py all --sim --yes ${{ matrix.variant.flags }} ${{ inputs.quick && '--quick' || '' }}
+
+      - name: Job summary
+        if: always()
+        run: |
+          for f in results/*/summary.md; do
+            [ -f "$f" ] || continue
+            echo "## ${f#results/}" >> "$GITHUB_STEP_SUMMARY"
+            cat "$f" >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-sim-${{ matrix.variant.name }}
+          path: results/
+          if-no-files-found: warn

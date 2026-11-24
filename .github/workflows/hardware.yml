@@ -1,0 +1,65 @@
+# Real-rig run. Needs a self-hosted runner on a machine that can reach the SciFi 2
+# (register it with the label `nixel-rig`). Manual trigger only.
+# `power` is left out: the KWS-2303C has no PC output, so it needs someone typing readings. Run it locally.
+name: nixel-hardware
+
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: "Tests to run (space separated: probe noise throughput impedance)"
+        default: "probe noise throughput"
+      medium:
+        description: "Array medium label (dry, PBS, ...)"
+        default: "dry"
+      uri:
+        description: "SciFi 2 IP/name (blank = config.yaml)"
+        default: ""
+      quick:
+        description: "Short captures and fewer sweep points"
+        type: boolean
+        default: false
+
+concurrency:
+  group: nixel-rig          # one run on the bench at a time
+  cancel-in-progress: false
+
+jobs:
+  rig:
+    runs-on: [self-hosted, nixel-rig]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+
+      - name: Run suite on the rig
+        env:
+          TESTS: ${{ inputs.tests }}
+          MEDIUM: ${{ inputs.medium }}
+          URI: ${{ inputs.uri }}
+          QUICK: ${{ inputs.quick }}
+        run: |
+          case " $TESTS " in *" power "*|*" all "*) echo "::error::power needs manual meter entry; run it locally"; exit 1;; esac
+          args="$TESTS --yes --medium $MEDIUM"
+          [ -n "$URI" ] && args="$args --uri $URI"
+          [ "$QUICK" = "true" ] && args="$args --quick"
+          python run.py $args
+
+      - name: Job summary
+        if: always()
+        run: |
+          for f in results/*/summary.md; do
+            [ -f "$f" ] || continue
+            echo "## ${f#results/}" >> "$GITHUB_STEP_SUMMARY"
+            cat "$f" >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-rig-${{ github.run_number }}
+          path: results/

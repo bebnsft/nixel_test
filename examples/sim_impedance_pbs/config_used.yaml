@@ -1,0 +1,189 @@
+synapse:
+  uri: 192.168.1.100
+  peripheral_id: null
+  peripheral_name_contains:
+  - nyx
+  - nixel
+  tap_name: null
+registers:
+  mode: none
+  settings:
+    write_key: null
+    read_addr_key: null
+    read_value_key: null
+    word_key: null
+  hook:
+    write: null
+    read: null
+    send_words: null
+layout:
+  id_offset: 0
+  panel_order:
+  - 0
+  - 1
+  - 2
+  - 3
+chip:
+  adc_full_scale_v: 1.6
+baseline:
+  gain: 100.0
+  sample_rate_hz: 16000
+  bit_width: 12
+  low_cutoff_hz: 30.0
+  high_cutoff_hz: 4365.0
+  channel_scheme: pairs
+  n_channels: null
+  reference_electrode: null
+bench:
+  settle_s: 3.0
+meter:
+  readings_per_point: 3
+  seconds_between_readings: 5
+  current_resolution_ma: 1.0
+  accuracy_counts: 5
+probe:
+  modes:
+  - - 32000
+    - 10
+  - - 16000
+    - 12
+  - - 32000
+    - 12
+  - - 8000
+    - 14
+  - - 2000
+    - 16
+  - - 30000
+    - 12
+  - - 20000
+    - 12
+  gains:
+  - 12.5
+  - 25.0
+  - 50.0
+  - 100.0
+  - 200.0
+  - 1.0
+  - 20.0
+  cutoffs:
+  - - 3.8
+    - 1450
+  - - 30
+    - 4365
+  - - 300
+    - 6000
+  - - 457
+    - 13489
+  - - 0.5
+    - 7500
+  channel_counts:
+  - 64
+  - 128
+  - 256
+  - 512
+  capture_s: 3
+power:
+  settle_s: 30
+  link_check_s: 10
+  sweep:
+    gain:
+    - 12.5
+    - 25.0
+    - 50.0
+    - 200.0
+    high_cutoff_hz:
+    - 1450
+    - 13489
+    low_cutoff_hz:
+    - 3.8
+    - 300
+    mode:
+    - - 32000
+      - 10
+    - - 32000
+      - 12
+    - - 8000
+      - 14
+    - - 2000
+      - 16
+    n_channels:
+    - 64
+    - 128
+noise:
+  method: auto
+  gain_source: auto
+  lsb_uv: null
+  medium: PBS
+  capture_s: 30
+  settle_s: 5
+  psd_resolution_hz: 1.0
+  bands_hz:
+    lfp:
+    - 1
+    - 300
+    spike:
+    - 300
+    - 5000
+    full:
+    - 1
+    - null
+  outlier_z: 4.0
+  sweep:
+    gain:
+    - 12.5
+    - 25.0
+    - 50.0
+    - 200.0
+    bandwidth:
+    - - 3.8
+      - 1450
+    - - 30
+      - 13489
+    - - 300
+      - 6000
+  gain_cal:
+    low_cutoff_hz: 3.8
+    dac_base_code: 2312
+    target_fraction_fs: 0.1
+    half_period_s: 0.1
+    capture_s: 6
+    guard_s: 0.0005
+    window_s: 0.001
+throughput:
+  modes:
+  - - 2000
+    - 16
+  - - 8000
+    - 14
+  - - 16000
+    - 12
+  - - 32000
+    - 12
+  - - 32000
+    - 10
+  channel_counts:
+  - 64
+  - 256
+  capture_s: 30
+  loss_limit: 1.0e-06
+  pattern_tests: true
+  pattern_config:
+    sample_rate_hz: 16000
+    bit_width: 12
+  pattern_capture_s: 20
+impedance:
+  repeats: 3
+  panels:
+  - 0
+  - 1
+  - 2
+  - 3
+  medium: PBS
+  reference: none
+  notes: ''
+  qc:
+    open_above_ohm: 20000000.0
+    short_below_ohm: 10000.0
+    outlier_z: 4.0
+    cv_max: 0.15
+sim_max_capture_s: 3.0

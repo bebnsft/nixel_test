@@ -1,0 +1,110 @@
+# Nixel (NYX1-512) self-contained test suite — SciFi 2 + Synapse + KWS-2303C inline meter.
+# Run `python run.py probe` first; it writes results/capabilities_latest.json, which the other tests use
+# to skip settings the device rejects.
+
+synapse:
+  uri: "192.168.1.123"            # SciFi 2 IP or name (port 647 is added automatically)   TODO
+  peripheral_id: null             # null = auto-detect the NYX1 broadband peripheral
+  peripheral_name_contains: ["nyx", "nixel"]
+  tap_name: null                  # null = first tap carrying synapse.BroadbandFrame
+
+# Raw register access. Synapse has no documented register call; see `python run.py probe` -> settings schema.
+registers:
+  mode: "none"                    # "none" | "settings" | "hook"
+  settings:                       # device settings keys, if the firmware exposes them (names from the probe)
+    write_key: null               # int value = (addr << 16) | data
+    read_addr_key: null
+    read_value_key: null
+    word_key: null                # raw 32-bit SPI word (needed for test-pattern start sequences)
+  hook:                           # or your own functions: "module:function"
+    write: null                   # write(addr:int, value:int)`
+    read: null                    # read(addr:int) -> int
+    send_words: null              # send_words(words:list[int])
+
+layout:
+  id_offset: 0                    # Synapse electrode id of panel 0, local electrode 0   CHECK in probe
+  panel_order: [0, 1, 2, 3]       # left-to-right order for maps
+
+chip:
+  adc_full_scale_v: 1.6           # assumed ADC input span (ramp swing <= 1.8 V - 0.2 V); only used for 'nominal' gain
+
+baseline:                         # the "A" configuration everything is compared against
+  gain: 100.0                     # Synapse 'gain' (probe shows what it maps to)
+  sample_rate_hz: 16000
+  bit_width: 12
+  low_cutoff_hz: 30.0
+  high_cutoff_hz: 4365.0
+  channel_scheme: "pairs"         # pairs: 256 nixels (even vs odd electrode) | single_ended | same_electrode
+  n_channels: null                # null = all
+  reference_electrode: null       # electrode id used as reference for single_ended
+
+bench:
+  settle_s: 3.0
+
+meter:
+  readings_per_point: 3
+  seconds_between_readings: 5
+  current_resolution_ma: 1.0      # what the KWS-2303C display shows (0.0001 A -> 0.1)   TODO set
+  accuracy_counts: 5
+
+probe:
+  modes: [[32000, 10], [16000, 12], [32000, 12], [8000, 14], [2000, 16], [30000, 12], [20000, 12]]
+  gains: [12.5, 25.0, 50.0, 100.0, 200.0, 1.0, 20.0]
+  cutoffs: [[3.8, 1450], [30, 4365], [300, 6000], [457, 13489], [0.5, 7500]]
+  channel_counts: [64, 128, 256, 512]
+  capture_s: 3
+
+power:
+  settle_s: 30                    # after each configure, before reading the meter
+  link_check_s: 10
+  sweep:                          # one factor at a time around the baseline
+    gain: [12.5, 25.0, 50.0, 200.0]
+    high_cutoff_hz: [1450, 13489]
+    low_cutoff_hz: [3.8, 300]
+    mode: [[32000, 10], [32000, 12], [8000, 14], [2000, 16]]
+    n_channels: [64, 128]
+
+noise:
+  method: "auto"                  # auto | internal_short | same_electrode | as_is
+  gain_source: "auto"             # auto | internal_dac | lsb_uv | nominal
+  lsb_uv: null                    # input-referred µV/code from a DiskWriter HDF5 (root attr lsb_uv) of the same config
+  medium: "dry"                   # only matters for as_is: dry | PBS | saline | in vivo
+  capture_s: 30
+  settle_s: 5
+  psd_resolution_hz: 1.0
+  bands_hz: {lfp: [1, 300], spike: [300, 5000], full: [1, null]}
+  outlier_z: 4.0
+  sweep:
+    gain: [12.5, 25.0, 50.0, 200.0]
+    bandwidth: [[3.8, 1450], [30, 13489], [300, 6000]]
+  gain_cal:                       # internal test DAC (register access only)
+    low_cutoff_hz: 3.8            # calibrate at the lowest HP corner (least droop)
+    dac_base_code: 0x0908         # 1.25 V on both vDAC7 and vDAC8
+    target_fraction_fs: 0.1       # step size aims for ~10% of ADC full scale at the output
+    half_period_s: 0.1
+    capture_s: 6
+    guard_s: 0.0005
+    window_s: 0.001
+
+throughput:
+  modes: [[2000, 16], [8000, 14], [16000, 12], [32000, 12], [32000, 10]]
+  channel_counts: [64, 256]
+  capture_s: 30
+  loss_limit: 1.0e-6
+  pattern_tests: true
+  pattern_config: {sample_rate_hz: 16000, bit_width: 12}
+  pattern_capture_s: 20
+
+impedance:
+  repeats: 3
+  panels: [0, 1, 2, 3]
+  medium: "dry"                   # dry | PBS | saline | in vivo — goes into every report
+  reference: "none"
+  notes: ""
+  qc:
+    open_above_ohm: 2.0e+7
+    short_below_ohm: 1.0e+4
+    outlier_z: 4.0
+    cv_max: 0.15
+
+sim_max_capture_s: 3.0

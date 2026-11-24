@@ -1,0 +1,4 @@
+===== probe -> results/20261124_104142_sim_probe
+device {'name': 'SimSciFi2', 'serial': 'SIM0001', 'firmware_version': 1, 'synapse_version': 2}  peripheral 100
+register access: {'mode': 'sim', 'write': True, 'read': True, 'send_words': True, 'scratch_roundtrip': True}
+stream: {'frames': 48000, 'frame_width': 256, 'fs_reported': 16000, 'fs_from_timestamps': 16000.00182403821, 'seq_gaps': 0, 'code_min': -699.0, 'code_max': 669.0, 'channels_flat': 1}

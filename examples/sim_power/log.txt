@@ -1,0 +1,41 @@
+===== power -> results/20261124_104142_sim_power
+power: 14 sweep points, ~39 meter readings, ~29 min
+link check with meter inline: {'frames': 47999, 'seq_gaps': 1, 'expected': 48000}
+  stopped (chip reset defaults)            39.000 mA  (  196.6 mW at meter)  state=kStopped
+  streaming baseline                       69.000 mA  (  347.8 mW at meter)  state=kRunning
+  chip off (regs, clock running)           38.000 mA  (  191.5 mW at meter)  state=kRunning
+  ladder + bandgap+iref                    39.000 mA  (  196.6 mW at meter)  state=kRunning
+  ladder + dacs                            40.333 mA  (  203.3 mW at meter)  state=kRunning
+  ladder + ramp                            41.000 mA  (  206.6 mW at meter)  state=kRunning
+  ladder + nixels                          50.000 mA  (  252.0 mW at meter)  state=kRunning
+  ladder + adc                             51.000 mA  (  257.0 mW at meter)  state=kRunning
+  ladder + serializers                     69.000 mA  (  347.8 mW at meter)  state=kRunning
+  A baseline                               69.000 mA  (  347.8 mW at meter)  state=kRunning
+  gain=12.5                                69.000 mA  (  347.8 mW at meter)  state=kRunning
+  A baseline                               69.667 mA  (  351.1 mW at meter)  state=kRunning
+  gain=25.0                                69.000 mA  (  347.8 mW at meter)  state=kRunning
+  A baseline                               69.667 mA  (  351.1 mW at meter)  state=kRunning
+  gain=50.0                                69.000 mA  (  347.8 mW at meter)  state=kRunning
+  A baseline                               69.000 mA  (  347.8 mW at meter)  state=kRunning
+  gain=200.0                               69.333 mA  (  349.4 mW at meter)  state=kRunning
+  A baseline                               69.000 mA  (  347.8 mW at meter)  state=kRunning
+  high_cutoff_hz=1450                      73.000 mA  (  367.9 mW at meter)  state=kRunning
+  A baseline                               69.000 mA  (  347.8 mW at meter)  state=kRunning
+  high_cutoff_hz=13489                     68.000 mA  (  342.7 mW at meter)  state=kRunning
+  A baseline                               69.000 mA  (  347.8 mW at meter)  state=kRunning
+  low_cutoff_hz=3.8                        69.000 mA  (  347.8 mW at meter)  state=kRunning
+  A baseline                               69.000 mA  (  347.8 mW at meter)  state=kRunning
+  low_cutoff_hz=300                        69.000 mA  (  347.8 mW at meter)  state=kRunning
+  A baseline                               69.000 mA  (  347.8 mW at meter)  state=kRunning
+  mode=32000,10                            81.000 mA  (  407.4 mW at meter)  state=kRunning
+  A baseline                               69.000 mA  (  347.8 mW at meter)  state=kRunning
+  mode=32000,12                            88.333 mA  (  444.3 mW at meter)  state=kRunning
+  A baseline                               69.000 mA  (  347.8 mW at meter)  state=kRunning
+  mode=8000,14                             62.000 mA  (  312.5 mW at meter)  state=kRunning
+  A baseline                               69.000 mA  (  347.8 mW at meter)  state=kRunning
+  mode=2000,16                             54.000 mA  (  272.2 mW at meter)  state=kRunning
+  A baseline                               69.000 mA  (  347.8 mW at meter)  state=kRunning
+  n_channels=64                            49.000 mA  (  247.0 mW at meter)  state=kRunning
+  A baseline                               69.000 mA  (  347.8 mW at meter)  state=kRunning
+  n_channels=128                           55.333 mA  (  278.9 mW at meter)  state=kRunning
+  A baseline                               69.000 mA  (  347.8 mW at meter)  state=kRunning

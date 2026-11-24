@@ -1,0 +1,13 @@
+===== throughput -> results/20261124_104142_sim_throughput
+  G100_fs2000_b16_bp30-4365_n64:    2.0 Mbps payload, loss 0.00e+00, gaps 0, fs err -0 ppm, max stall 0.5 ms
+  G100_fs2000_b16_bp30-4365_n256:    8.2 Mbps payload, loss 0.00e+00, gaps 0, fs err -2 ppm, max stall 0.5 ms
+  G100_fs8000_b14_bp30-4365_n64:    7.2 Mbps payload, loss 0.00e+00, gaps 0, fs err 0 ppm, max stall 0.1 ms
+  G100_fs8000_b14_bp30-4365_n256:   28.7 Mbps payload, loss 0.00e+00, gaps 0, fs err -1 ppm, max stall 0.1 ms
+  G100_fs16000_b12_bp30-4365_n64:   12.3 Mbps payload, loss 0.00e+00, gaps 0, fs err 1 ppm, max stall 0.1 ms
+  G100_fs16000_b12_bp30-4365_n256:   49.2 Mbps payload, loss 0.00e+00, gaps 0, fs err -1 ppm, max stall 0.1 ms
+  G100_fs32000_b12_bp30-4365_n64:   24.6 Mbps payload, loss 0.00e+00, gaps 0, fs err 2 ppm, max stall 0.0 ms
+  G100_fs32000_b12_bp30-4365_n256:   98.3 Mbps payload, loss 1.27e-02, gaps 1203, fs err -1 ppm, max stall 0.1 ms
+  G100_fs32000_b10_bp30-4365_n64:   20.5 Mbps payload, loss 0.00e+00, gaps 0, fs err 0 ppm, max stall 0.0 ms
+  G100_fs32000_b10_bp30-4365_n256:   81.9 Mbps payload, loss 7.58e-03, gaps 728, fs err 1 ppm, max stall 0.1 ms
+  pattern fixed: 0 bad samples / 12288000, value 0x2301
+  pattern incrementing: 2 bad samples / 12288000, step 1

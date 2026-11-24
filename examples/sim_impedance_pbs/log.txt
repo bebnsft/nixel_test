@@ -1,0 +1,14 @@
+===== impedance -> results/20261124_104227_sim_impedance
+[setup] Impedance run. Medium: 'PBS', reference: 'none'. Set the array up that way (see SETUP.md §3).
+  repeat 0 panel 0: 128 electrodes, 16 retried, 0.0s
+  repeat 0 panel 1: 128 electrodes, 0 retried, 0.0s
+  repeat 0 panel 2: 128 electrodes, 0 retried, 0.0s
+  repeat 0 panel 3: 128 electrodes, 0 retried, 0.0s
+  repeat 1 panel 0: 128 electrodes, 0 retried, 0.0s
+  repeat 1 panel 1: 128 electrodes, 0 retried, 0.0s
+  repeat 1 panel 2: 128 electrodes, 0 retried, 0.0s
+  repeat 1 panel 3: 128 electrodes, 0 retried, 0.0s
+  repeat 2 panel 0: 128 electrodes, 0 retried, 0.0s
+  repeat 2 panel 1: 128 electrodes, 0 retried, 0.0s
+  repeat 2 panel 2: 128 electrodes, 0 retried, 0.0s
+  repeat 2 panel 3: 128 electrodes, 0 retried, 0.0s

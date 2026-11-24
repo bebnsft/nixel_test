@@ -1,0 +1,10 @@
+===== noise -> results/20261124_104142_sim_noise
+noise: input condition = internal_short, gain source = internal_dac
+  G100_fs16000_b12_bp30-4365_n256: median full-band 5.86 µVrms (gain via internal_dac)
+  G12.5_fs16000_b12_bp30-4365_n256: median full-band 23.08 µVrms (gain via internal_dac)
+  G25_fs16000_b12_bp30-4365_n256: median full-band 14.58 µVrms (gain via internal_dac)
+  G50_fs16000_b12_bp30-4365_n256: median full-band 9.22 µVrms (gain via internal_dac)
+  G200_fs16000_b12_bp30-4365_n256: median full-band 3.63 µVrms (gain via internal_dac)
+  G100_fs16000_b12_bp3.8-1450_n256: median full-band 3.69 µVrms (gain via internal_dac)
+  G100_fs16000_b12_bp30-13489_n256: median full-band 7.88 µVrms (gain via internal_dac)
+  G100_fs16000_b12_bp300-6000_n256: median full-band 5.33 µVrms (gain via internal_dac)
