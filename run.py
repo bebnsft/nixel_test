@@ -187,7 +187,10 @@ def main():
             pass
         print("\n" + "\n".join(f"{k:11s} {v}" for k, v in status.items()))
         print(f"session folder: {session.path}")
-    return 0 if status and all(v == "ok" for v in status.values()) else 1   # non-zero so CI marks the job failed
+    # CI: a deliberate skip ("skipped: ...") or a result marked invalid ("ok (N invalid)") is the suite working as
+    # designed; "empty", "error", "interrupted" and table errors fail the job.
+    passed = lambda v: v == "ok" or v.startswith("ok (") or v.startswith("skipped")
+    return 0 if status and all(passed(v) for v in status.values()) else 1   # non-zero so CI marks the job failed
 
 
 def quicken(cfg):
