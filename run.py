@@ -41,6 +41,7 @@ def main():
                     help="synthetic = simulated device used only as a frame source (for `stream` without a chip)")
     ap.add_argument("--sim-no-regs", action="store_true", help="simulate firmware without register access")
     ap.add_argument("--sim-no-same-electrode", action="store_true")
+    ap.add_argument("--sim-gain-ignored", action="store_true", help="simulate firmware that ignores the requested gain (applies 200 V/V)")
     ap.add_argument("--sim-fault", choices=["no_frames", "flat", "no_peripheral"], help="rehearse triage on a broken sim chip")
     ap.add_argument("--medium", help="impedance/noise medium label (dry, PBS, ...)")
     ap.add_argument("--repeats", type=int)
@@ -60,7 +61,8 @@ def main():
         cfg["impedance"]["repeats"] = a.repeats
     if a.quick:
         quicken(cfg)
-    tests = TESTS if "all" in a.tests else [t for t in TESTS if t in a.tests]
+    # run in the order typed (so e.g. impedance can go last); "all" uses the built-in order
+    tests = TESTS if "all" in a.tests else list(dict.fromkeys(a.tests))
 
     layout = Layout(cfg["layout"])
     if a.sim:
@@ -68,6 +70,7 @@ def main():
 
         rig = SimRig(cfg, layout, regs_available=not a.sim_no_regs, same_electrode_ok=not a.sim_no_same_electrode,
                      medium={"dry": "dry"}.get(cfg["impedance"]["medium"].lower(), "pbs"), fault=a.sim_fault)
+        rig.gain_ignored = a.sim_gain_ignored
     else:
         from nixel.rig import SynapseRig
 

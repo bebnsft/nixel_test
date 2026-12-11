@@ -21,13 +21,17 @@ def run(ctx):
     rig.stop()
     ctx.pause(f"Impedance run. Medium: '{ic['medium']}', reference: '{ic['reference']}'. Set the array up that way (SETUP.md §3).")
     meas, t_start = [], time.time()
+    retry = ic.get("retry_failed", "auto")
+    retry = retry == "always" or (retry == "auto" and str(ic["medium"]).lower() != "dry")
+    if not retry:
+        ctx.log(f"  failed electrodes are not retried (retry_failed={ic.get('retry_failed', 'auto')}, medium {ic['medium']})")
     for rep in range(ic["repeats"]):
         for p in ic["panels"]:
             ids, t0, got = lay.panel_ids(p), time.time(), {}
             for e, mag, ph, ok, msg in rig.impedance(ids):
                 got[e] = (mag, ph, ok, msg)
             failed = [e for e in ids if e not in got or not got[e][2]]
-            for e in failed:
+            for e in (failed if retry else []):
                 for e2, mag, ph, ok, msg in rig.impedance([e]):
                     got[e2] = (mag, ph, ok, (msg + " (retry)").strip())
             now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
@@ -37,7 +41,9 @@ def run(ctx):
                 meas.append({"repeat": rep, "electrode_id": e, "panel": pnl, "local": loc, "nixel": lay.nixel_of(e), "is_lfp": lay.is_lfp(e),
                              "magnitude_ohm": float(mag), "phase_deg": float(ph), "ok": bool(ok), "message": msg,
                              "medium": ic["medium"], "reference": ic["reference"], "t_utc": now})
-            ctx.log(f"  repeat {rep} panel {p}: {len(ids)} electrodes, {len(failed)} retried, {time.time() - t0:.1f}s")
+            ctx.log(f"  repeat {rep} panel {p}: {len(ids)} electrodes, {len(failed)} failed in batch"
+                    f"{', retried' if retry and failed else ''}, {time.time() - t0:.1f}s"
+                    + (f"; first message: {got[failed[0]][3]!r}" if failed and failed[0] in got else ""))
 
     stats = summarize(meas, lay, ic["medium"], ic["qc"])
     ctx.run.add("impedance_measurement", meas)

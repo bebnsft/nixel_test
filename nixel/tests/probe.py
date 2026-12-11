@@ -9,6 +9,7 @@ import numpy as np
 
 from .. import nyx1
 from ..report import md_table, write_json
+from .common import self_test_first
 
 
 def run(ctx):
@@ -21,7 +22,7 @@ def run(ctx):
     log(f"device {caps['device']}  peripheral {rig.peripheral_id}")
 
     caps["settings_schema"] = rig.settings_schema()
-    caps["self_test"] = rig.self_test()
+    caps["self_test"] = self_test_first(ctx)                    # before any configure below
     caps["registers"] = rig.regs.verify()
     log(f"register access: {caps['registers']}")
     if rig.regs.can_read:
@@ -40,16 +41,32 @@ def run(ctx):
         if ok:
             modes_ok.append(f"{fs},{bits}")
     caps["accepted"]["mode"] = modes_ok
-    gains = {}
+    def attempt_applied(kind, label, bb, want: dict):
+        """configure + START (the firmware logs what it really applied only at start), compare, stop."""
+        ok, msg, rb = ctx.start(bb, settle=False)
+        rig.stop()
+        app = {k: rb.get(k) for k in want}
+        known = all(v is not None for v in app.values())
+        applied = ok and known and all(abs(app[k] - v) <= 0.05 * abs(v) + 0.5 for k, v in want.items())
+        rows.append({"kind": kind, "requested": label, "accepted": ok, "applied": applied if known else None,
+                     "message": msg, **{f"rb_{k}": v for k, v in rb.items()}})
+        if ok and known and not applied:
+            log(f"  {kind} {label}: accepted but firmware applied {app}")
+        return ok, applied, known, rb
+
+    gains, gain_applied = {}, {}
     for g in c["gains"]:
-        ok, rb = attempt("gain", g, ctx.bb(gain=g))
-        if ok:
-            gains[str(g)] = rb.get("gain")
+        ok, applied, known, rb = attempt_applied("gain", g, ctx.bb(gain=g), {"lna_gain_applied": float(g)})
+        if ok and (applied or not known):            # unknown (no log line): fall back to accepting
+            gains[str(g)] = rb.get("lna_gain_applied", rb.get("gain"))
+        gain_applied[str(g)] = rb.get("lna_gain_applied")
     caps["accepted"]["gain"] = list(gains)
     caps["gain_readback"] = gains
+    caps["gain_applied"] = gain_applied              # what the firmware logged at START for each requested gain
     for lo, hi in c["cutoffs"]:
-        attempt("cutoff", f"{lo}-{hi}", ctx.bb(low_cutoff_hz=lo, high_cutoff_hz=hi))
-    caps["accepted"]["cutoff"] = [r["requested"] for r in rows if r["kind"] == "cutoff" and r["accepted"]]
+        attempt_applied("cutoff", f"{lo}-{hi}", ctx.bb(low_cutoff_hz=lo, high_cutoff_hz=hi),
+                        {"lna_low_applied_hz": float(lo), "lna_high_applied_hz": float(hi)})
+    caps["accepted"]["cutoff"] = [r["requested"] for r in rows if r["kind"] == "cutoff" and r["accepted"] and r["applied"] is not False]
     schemes = {}
     for s in ("pairs", "single_ended", "same_electrode"):
         ok, _ = attempt("channel_scheme", s, ctx.bb(channel_scheme=s, n_channels=8))

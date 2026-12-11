@@ -9,6 +9,9 @@ Gain used to refer to the input (best available unless noise.gain_source is set)
   device        lsb_uV the firmware reports for the running broadband node
   lsb_uv        a value you put in config (e.g. from a DiskWriter file)
   nominal       read-back gain x 2^bits / ADC full scale (assumption)
+Amplifier noise without registers: the firmware self-test's "On Chip Inputs Grounded Noise Measurement Test"
+(both LNA inputs to substrate, done by the firmware) gives one µVrms value per nixel. It is reported first, as the
+amplifier-only result, from this run's self-test (or another self_test.json in the same session).
 Raw recordings are saved per config (noise.save_raw: all | baseline | none) in Science's HDF5 layout.
 """
 from __future__ import annotations
@@ -21,6 +24,61 @@ from nixel_data.recording import Recording
 
 from .. import nyx1
 from ..report import heatmap, md_table, series_plot
+
+
+SELF_TEST_GROUNDED = "On Chip Inputs Grounded Noise Measurement Test"
+
+
+def self_test_amp_noise(ctx):
+    """Per-nixel amplifier noise from the firmware self-test (inputs grounded on-chip). Returns (rows, source) or (None, why).
+    Assumes the self-test's data[] is in nixel order (panel*64 + nixel), 256 values, µVrms."""
+    import json
+
+    st, src = getattr(ctx.rig, "_self_test_result", None), "self-test from this run"
+    if st is None:
+        found = sorted(ctx.out.parent.glob("*/self_test.json"), key=lambda p: p.stat().st_mtime)
+        if found:
+            st, src = json.loads(found[-1].read_text()), f"self-test in {found[-1].parent.name}"
+    if not st:
+        return None, "no self-test in this session (run triage first, in the same command, on a freshly booted SciFi)"
+    t = next((t for t in st.get("tests", []) if t.get("name") == SELF_TEST_GROUNDED), None)
+    if not t or len(t.get("data") or []) != 256:
+        return None, f"self-test has no 256-value '{SELF_TEST_GROUNDED}' result"
+    lay = ctx.layout
+    rows = [{"nixel": n, "panel": n // 64, "electrode_even": e0, "electrode_odd": e1, "is_lfp": lay.is_lfp(e0),
+             "vrms_uv": float(v), "passed": bool(t.get("passed"))} for n, ((e0, e1), v) in enumerate(zip(lay.pairs(), t["data"]))]
+    return rows, src
+
+
+def _amp_section(ctx, rows, src):
+    """Write amp_noise_selftest.csv + map; return summary.md lines."""
+    import csv
+
+    out, lay = ctx.out, ctx.layout
+    with open(out / "amp_noise_selftest.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    vals = {}
+    for r in rows:
+        vals[r["electrode_even"]] = vals[r["electrode_odd"]] = r["vrms_uv"]
+    v = np.array([r["vrms_uv"] for r in rows])
+    med = float(np.median(v))
+    mad = float(np.median(np.abs(v - med))) or 1.0
+    flagged = [r for r in rows if (r["vrms_uv"] - med) / (1.4826 * mad) > ctx.cfg["noise"]["outlier_z"]
+               and r["vrms_uv"] >= 1.5 * med]       # whole-µV values: z alone would flag 7 µV
+    heatmap(lay, vals, out / "amp_noise_selftest_map.png", "Amplifier noise (self-test, inputs grounded on-chip)", "µVrms",
+            flags=[r["electrode_even"] for r in flagged])
+    per_panel = {f"panel {p}": float(np.median([r["vrms_uv"] for r in rows if r["panel"] == p])) for p in range(4)}
+    summ = [{"nixels": len(v), "median µVrms": med, "p95": float(np.percentile(v, 95)), "max": float(v.max()),
+             **{k: x for k, x in per_panel.items()}, "spike median": float(np.median([r["vrms_uv"] for r in rows if not r["is_lfp"]])),
+             "LFP median": float(np.median([r["vrms_uv"] for r in rows if r["is_lfp"]]))}]
+    return ["## Amplifier noise (headline): firmware self-test, inputs grounded on-chip", "",
+            f"Source: {src}. Both LNA inputs switched to substrate by the firmware, so no electrode or pickup is included. "
+            "Gain/bandwidth during the self-test are set by the firmware and not reported, and values are rounded to 1 µV.", "",
+            md_table(summ, list(summ[0])), "", f"Outliers (> {ctx.cfg['noise']['outlier_z']} robust z): {len(flagged)}", "",
+            md_table(flagged[:40], ["nixel", "panel", "electrode_even", "electrode_odd", "is_lfp", "vrms_uv"]), "",
+            "Map: `amp_noise_selftest_map.png` · data: `amp_noise_selftest.csv`", ""]
 
 
 def pick_method(ctx):
@@ -133,6 +191,17 @@ def run(ctx):
         r.setdefault("flag", "")
     ctx.run.add("noise_channel", all_rows)
     _report(ctx, all_rows, base, flagged, psds, method)
+    amp, src = self_test_amp_noise(ctx)
+    summ = ctx.out / "summary.md"
+    text = summ.read_text()
+    head, _, rest = text.partition("\n\n")                # keep the "# Noise" title first
+    if amp:
+        ctx.log(f"  amplifier noise (self-test, grounded): median {np.median([r['vrms_uv'] for r in amp]):.2f} µVrms ({src})")
+        extra = _amp_section(ctx, amp, src) + (["## Measured through the electrodes", ""] if method == "as_is" else [])
+    else:
+        ctx.log(f"  amplifier noise from self-test: not available ({src})")
+        extra = [f"Amplifier noise from self-test: not available ({src}).", ""]
+    summ.write_text(head + "\n\n" + "\n".join(extra) + "\n" + rest)
     return all_rows
 
 

@@ -2,7 +2,8 @@
 
   1 SciFi reachable          info() answers (run.py records it even when it doesn't)
   2 NYX1 peripheral listed   a broadband peripheral whose name matches synapse.peripheral_name_contains
-  3 SciFi self-test          every self-test passes
+  3 SciFi self-test          all six firmware tests pass; run before configure on a freshly booted SciFi
+                             (refused while recording; after a configure the register-default test fails)
   4 configure                baseline accepted (the device's own error message is kept)
   5 start                    device state is kRunning afterwards
   6 tap listed               a BroadbandFrame tap exists while running
@@ -14,11 +15,16 @@ Everything goes to `triage_step`, so a chip's history of triage results can be q
 """
 from __future__ import annotations
 
+import json
+
 import numpy as np
 
 from ..report import md_table
+from .common import self_test_first, self_test_vs_reference
 
 HINTS = {
+    "self-test vs reference": "Self-test numbers far from the known-good run: if the SciFi was not power-cycled since its last "
+                              "self-test/configure, power-cycle and rerun; if still off, suspect chip supply/reference or the connection.",
     "SciFi reachable": "Check the SciFi is on, the IP/name in synapse.uri, the network (ping it), and that nothing else holds it.",
     "NYX1 peripheral listed": "The SciFi doesn't see the Nixel: reseat the USB-C between Nixel and SciFi, take the power meter out of "
                               "the path, try another cable. If it still isn't listed, the probe board's bridge or the chip's supply "
@@ -70,11 +76,19 @@ def run(ctx):
             f"peripherals: {[(p.get('name'), p.get('peripheral_id')) for p in pers] or 'none'}"
             + (f" ({rig.peripheral_error})" if getattr(rig, "peripheral_error", None) else "")):
         return finish()
-    st = rig.self_test()
-    bad = [t["name"] for t in st.get("tests", []) if not t.get("passed")]
-    step("SciFi self-test", st.get("ok") and not bad, f"failed: {bad}" if bad else (st.get("message") or "all passed"))
 
     def attempt(bb, label):
+        if label == "baseline":             # before configure (see common.self_test_first)
+            st = self_test_first(ctx)
+            bad = [t["name"] for t in st.get("tests", []) if not t.get("passed")]
+            step("SciFi self-test", st.get("ok") and not bad, f"failed: {bad}" if bad else (st.get("message") or "all passed"))
+            if tc.get("self_test_reference") and st.get("tests"):
+                ok_ref, detail, rows = self_test_vs_reference(st, tc["self_test_reference"], tc.get("self_test_max_ratio", 2.0))
+                (ctx.out / "self_test_vs_reference.json").write_text(json.dumps(rows, indent=1))
+                if ok_ref is None:
+                    ctx.log(f"      self-test vs reference skipped: {detail}")
+                else:
+                    step("self-test vs reference", ok_ref, detail)
         ok, msg, rb = rig.configure(bb)
         if not step("configure", ok, f"{label}: {msg or 'accepted'}; read-back {rb}"):
             return False, None
@@ -99,9 +113,11 @@ def run(ctx):
         bits = rb.get("bit_width") or bb.bit_width
         sd = x.std(0)
         live = int(np.sum(sd > 0))
-        rail = int(np.sum((np.abs(x.mean(0)) > 0.45 * 2 ** bits)))
+        from nixel_data.analysis.offsets import clip_stats, code_range   # unsigned codes, span ~clk/fs, not 2^bits
+        lo, hi, _ = code_range(x, bits, ctx.cfg["chip"].get("code_range", "auto"))
+        rail = int(np.sum(clip_stats(x, lo, hi, ctx.cfg.get("offsets", {}).get("clip_frac", 0.01))))
         allzero = bool(np.all(x == 0))
-        detail = (f"{label}: {live}/{x.shape[1]} channels with signal, {rail} at a rail, all-zero={allzero}, "
+        detail = (f"{label}: {live}/{x.shape[1]} channels with signal, {rail} clipped at a rail, all-zero={allzero}, "
                   f"median std {np.median(sd):.2f} codes")
         step("data alive", live >= tc["min_live_frac"] * x.shape[1] and not allzero, detail, live)
         return True, cap

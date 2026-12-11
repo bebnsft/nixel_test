@@ -15,10 +15,24 @@ from ..report import heatmap, hist, md_table
 from .common import fs_v, input_method, record, start_quiet
 
 
+def _selftest_lsb(ctx):
+    """Median ADC LSB (µV) from this run's self-test, if one ran; used to turn codes into mV at the ADC."""
+    st = getattr(ctx.rig, "_self_test_result", None) or {}
+    t = next((t for t in st.get("tests", []) if t.get("name") == "ADC Calibration Test" and t.get("data")), None)
+    return float(np.median(t["data"])) if t else None
+
+
 def run(ctx):
     oc, lay = ctx.cfg["offsets"], ctx.layout
     method = input_method(ctx)
     gains = [g for g in oc["gains"] if ctx.accepted("gain", g)]
+    if not gains:                                   # never produce a silently empty report
+        g0 = float(ctx.cfg["baseline"]["gain"])
+        msg = (f"offsets: none of the requested gains {oc['gains']} is usable per the probe "
+               f"(accepted: {ctx.caps.get('accepted', {}).get('gain')}); measuring at the baseline gain {g0:g} only")
+        ctx.log("  " + msg)
+        ctx.note(msg)
+        gains = [g0]
     rows, base_key = [], None
     for g in gains:
         bb = ctx.bb(gain=g)
@@ -31,7 +45,9 @@ def run(ctx):
         bits = rb.get("bit_width") or bb.bit_width
         cc = ctx.config_cols(bb, rb, "gain")
         rid = ctx.run.save_recording(rec, f"G{g:g}", extra=cc) if oc.get("save_raw", False) else None
-        rs = off.offset_rows(rec, bits, fs_v(ctx), oc["discard_s"], lay, oc["rail_frac"], oc["outlier_z"])
+        rs = off.offset_rows(rec, bits, fs_v(ctx), oc["discard_s"], lay, oc["rail_frac"], oc["outlier_z"],
+                             range_spec=ctx.cfg["chip"].get("code_range", "auto"), clip_frac=oc.get("clip_frac", 0.01),
+                             adc_lsb_uv=_selftest_lsb(ctx))
         for r in rs:
             r.update(cc, recording_id=rid, input_condition=method)
         rows += rs
@@ -76,15 +92,16 @@ def _report(ctx, rows, model, base_key, method):
                      "p5 mV": float(np.percentile(v, 5)) if v else np.nan, "p95 mV": float(np.percentile(v, 95)) if v else np.nan,
                      "min headroom % FS": float(min(r["headroom_pct_fs"] for r in s)),
                      "|ping-pong| median codes": float(np.median([abs(r["pingpong_codes"]) for r in s])),
-                     "flat/dead": sum(r["flag"] == "flat/dead" for r in s), "near rail": sum(r["flag"] == "near rail" for r in s),
+                     "flat/dead": sum(r["flag"] == "flat/dead" for r in s), "clipped": sum(r["flag"] == "clipped" for r in s), "near rail": sum(r["flag"] == "near rail" for r in s),
                      "outliers": sum(r["flag"] == "outlier" for r in s)})
     panel = []
     for p in range(4):
         s = [r for r in base if lay.split(r["electrode_id"])[0] == p]
         if s:
             panel.append({"panel": p, "channels": len(s), "median mV": float(np.median([r["offset_mv_adc"] for r in s])),
-                          "flat/dead": sum(r["flag"] == "flat/dead" for r in s), "near rail": sum(r["flag"] == "near rail" for r in s)})
-    dead_all = base and all(r["flag"] in ("flat/dead", "near rail") for r in base)
+                          "flat/dead": sum(r["flag"] == "flat/dead" for r in s), "clipped": sum(r["flag"] == "clipped" for r in s),
+                          "near rail": sum(r["flag"] == "near rail" for r in s)})
+    dead_all = base and all(r["flag"] in ("flat/dead", "clipped") for r in base)
     lines = ["# Offsets", "", f"Run `{ctx.run.id}` · input: {method}", ""]
     if dead_all:
         lines += ["**Every channel is flat or at a rail.** The data path works but the front end doesn't: check chip power "

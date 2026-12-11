@@ -13,6 +13,7 @@ from nixel_data.recording import Recording
 
 from .. import nyx1
 from ..report import md_table
+from .common import self_test_first
 
 
 def _payload(bb):
@@ -22,7 +23,7 @@ def _payload(bb):
 def run(ctx):
     tc, rig, regs = ctx.cfg["throughput"], ctx.rig, ctx.regs
     link, lim = tc.get("link", "unknown"), tc["loss_limit"]
-    rows, st = [], rig.self_test()
+    rows, st = [], self_test_first(ctx)                        # before any configure below
     points = []
     for fs, bits in tc["modes"]:
         if not ctx.accepted("mode", f"{fs},{bits}"):
