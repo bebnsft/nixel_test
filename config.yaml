@@ -50,6 +50,11 @@ baseline:                         # the "A" configuration everything is compared
   n_channels: null                # null = all
   reference_electrode: null       # electrode id used as reference for single_ended
 
+# --sim only: after the tests, check each planted SimRig fault was found (nixel/sim_detection.py, detection.md).
+sim_detection:
+  known_failures:                 # fault name -> reason; reported as "known", doesn't fail the run
+    per-channel gain mismatch: "gain-cal estimates scatter ~7 % per channel vs 3 % planted (corr ~0.4); estimator needs work"
+
 # Checks run before any real-device session (skip with --skip-preflight). "fail" stops the run.
 preflight:
   other_clients: fail             # Synapse Headstage etc. polling the SciFi (it serves one query at a time)

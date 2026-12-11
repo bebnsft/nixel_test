@@ -186,6 +186,18 @@ def main():
         except Exception:
             pass
         print("\n" + "\n".join(f"{k:11s} {v}" for k, v in status.items()))
+        if a.sim and a.source != "synthetic" and status:
+            from nixel import sim_detection
+
+            det = sim_detection.check(session.path, rig, tests)
+            sim_detection.apply_known(det, cfg.get("sim_detection", {}).get("known_failures", {}))
+            n_pass, n_fail = sim_detection.write(session.path, det)
+            print(f"\nplanted-fault detection: {n_pass} found, {n_fail} missed  -> {session.path / 'detection.md'}")
+            for r in det:
+                if r["status"] != "n/a":
+                    print(f"  {r['status'].upper():5s} {r['fault']:38s} {r['found']}")
+            if n_fail:
+                status["detection"] = f"failed: {n_fail} planted fault(s) missed"
         print(f"session folder: {session.path}")
     # CI: a deliberate skip ("skipped: ...") or a result marked invalid ("ok (N invalid)") is the suite working as
     # designed; "empty", "error", "interrupted" and table errors fail the job.
