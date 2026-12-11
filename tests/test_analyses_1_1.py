@@ -143,6 +143,13 @@ def _caps(n_blocks=12, fs=2000.0, ch=8, block=0.25, drop=()):
 
 def test_streamer_uploads_seals_and_verifies_through_outage(tmp_path):
     ch = tuple((i, 2 * i, 2 * i + 1) for i in range(8))
+    # Warm up the chunk-writing path (h5py load, first HDF5 write). On a cold CI runner this alone can take
+    # longer than the outage window below, so the first upload would miss the outage and never retry.
+    warm = Streamer(FileSink(tmp_path / "warm"), "w", 0.5, ch, 2000.0, tmp_path / "warm_spool", workers=1, bits=16).start()
+    for c in _caps(n_blocks=2):
+        warm.add(c)
+    warm.stop_capture()
+    warm.drain(20)
     sink = FileSink(tmp_path / "cloud")
     link = Link(mbps=50, latency_ms=5, outage=(0.0, 1.0))
     st = Streamer(sink, "raw/bench=t/date=x/s/stream/a", 0.5, ch, 2000.0, tmp_path / "spool", link=link, workers=2, bits=16,

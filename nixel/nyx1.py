@@ -84,6 +84,26 @@ def per_panel(code4: int) -> int:
     return sum((code4 & 0xF) << (4 * p) for p in range(4))
 
 
+# Datasheet v1.5 p.36 "validated gain/bandwidth configurations": (HP Hz, LP Hz, lp, hp, gain_cap, effective V/V).
+# The firmware picks lp/hp/gain_cap from the requested (HP, LP) pair alone and ignores the Synapse gain field
+# (confirmed on firmware 3164583911, 2026-12-10), so the corner pair IS the gain setting. Nominal gain = GAIN_CAP_VV[gc].
+VALIDATED_PAIRS = [
+    (457, 13489, 0x0, 0x01, 0, 138), (154, 13489, 0x0, 0x04, 0, 179), (92, 13489, 0x0, 0x10, 0, 200),
+    (57, 13489, 0x0, 0x80, 0, 200), (57, 4365, 0x1, 0x80, 0, 201), (66, 13489, 0x0, 0x40, 0, 198),
+    (29, 25700, 0x0, 0x40, 1, 102), (33, 25700, 0x0, 0x80, 1, 102), (33, 13489, 0x1, 0x80, 1, 102),
+    (4, 25700, 0xF, 0x80, 1, 102), (19, 20400, 0xF, 0x80, 2, 67), (12, 20400, 0xF, 0x80, 4, 40),
+    (7, 20400, 0xF, 0x80, 7, 23), (4, 20400, 0xF, 0x80, 15, 13),
+]
+
+
+def pair_gain(low_hz: float, high_hz: float) -> float | None:
+    """Nominal gain (V/V) the firmware applies for a corner pair, or None if the pair isn't in the table."""
+    for lo, hi, _lp, _hp, gc, _eff in VALIDATED_PAIRS:
+        if abs(lo - low_hz) < 0.5 and abs(hi - high_hz) < 0.5:
+            return round(GAIN_CAP_VV[gc], 2)
+    return None
+
+
 def nearest_gain_cap(gain_vv: float) -> int:
     return min(range(16), key=lambda k: abs(GAIN_CAP_VV[k] - gain_vv))
 

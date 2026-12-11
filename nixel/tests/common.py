@@ -9,6 +9,96 @@ from nixel_data.recording import Recording
 from .. import nyx1
 
 
+def self_test_first(ctx) -> dict:
+    """Run the SciFi self-test BEFORE any configure in this test, save it as self_test.json and log each test.
+
+    The Nixel512 firmware refuses it while recording, and after a configure its "Register Default Test" fails
+    (all six tests pass on a freshly booted SciFi). It walks one nixel at a time: ~6 min on the real chip."""
+    import json
+
+    rig = ctx.rig
+    st = getattr(rig, "_self_test_result", None)   # one run.py invocation shares the rig: reuse the first result,
+    if st is not None:                             # since a re-run after another test's configure fails anyway
+        ctx.log("      SciFi self-test: reusing the result from earlier in this run (taken before any configure)")
+    else:
+        if rig.state() == "kRunning":
+            rig.stop()
+        ctx.log("      SciFi self-test running (before configure): one nixel at a time, ~6 min on the real chip ...")
+        st = rig.self_test()
+        rig._self_test_result = st
+        try:
+            from .. import selftest_report
+
+            tc = ctx.cfg.get("triage", {})
+            log, key = selftest_report.write(ctx.out, st, ctx.layout, selftest_report.load_reference(tc.get("self_test_reference")),
+                                             z_limit=ctx.cfg["noise"]["outlier_z"], ref_ratio=tc.get("self_test_max_ratio", 2.0))
+            st["per_nixel_summary"] = key
+            for line in log:
+                ctx.log(line)
+        except Exception as e:                      # the analysis must never break the bench run
+            ctx.log(f"      self-test per-nixel report failed: {e}")
+    (ctx.out / "self_test.json").write_text(json.dumps(st, indent=1, default=str))
+    for t in st.get("tests", []):
+        ctx.log(f"      {'pass' if t.get('passed') else 'FAIL'}  {t.get('name')}: {t.get('report')}"
+                + (f"  data[{len(t['data'])}]" if t.get("data") else ""))
+    if not st.get("tests"):
+        ctx.log(f"      self-test: {st.get('message')}")
+    return st
+
+
+def code_range_spec(ctx, fs_hz: float):
+    """What to pass as range_spec for the offsets/triage code range. 'clock' -> [0, clk/fs - 1] (datasheet line time);
+    the simulator streams signed codes, so it always gets 'auto'."""
+    spec = ctx.cfg["chip"].get("code_range", "auto")
+    if ctx.sim or spec != "clock":
+        return "auto" if spec == "clock" else spec
+    clk = float(ctx.cfg["chip"].get("fpga_clock_hz") or 0)
+    return [0, clk / float(fs_hz) - 1] if clk > 0 else "auto"
+
+
+def check_sweep_applied(ctx, rows, swept: str, req_key: str = "gain_req", applied_key: str = "gain_rb") -> bool:
+    """Flag a sweep whose requested values changed but whose applied values didn't (e.g. firmware ignoring gain).
+    Returns True if the sweep really varied."""
+    rs = [r for r in rows if r.get("swept") in (swept, "baseline")]
+    req = {r.get(req_key) for r in rs if r.get(req_key) is not None}
+    app = {round(float(r[applied_key]), 3) for r in rs if r.get(applied_key) is not None}
+    if len(req) > 1 and len(app) == 1:
+        ctx.flag_invalid(f"{swept} sweep: requested {sorted(req)} but the firmware applied {app.pop():g} every time; "
+                         f"rows labelled by {swept} are all the same setting")
+        return False
+    return True
+
+
+def self_test_vs_reference(st: dict, ref_path, max_ratio: float, exclude=()) -> tuple[bool, str, list]:
+    """Compare per-test medians of a self-test with a known-good one. Returns (ok, detail, rows); ok None = nothing to compare."""
+    import json
+    from pathlib import Path
+
+    p = Path(ref_path)
+    if not p.is_absolute() and not p.exists():
+        p = Path(__file__).resolve().parents[2] / p
+    if not p.exists():
+        return None, f"reference not found: {ref_path}", []
+    ref = {t["name"]: t.get("data") or [] for t in json.load(open(p)).get("tests", [])}
+    rows, bad = [], []
+    for t in st.get("tests", []):
+        if t["name"] in exclude:                   # e.g. floating-input pickup: measures the room, not the chip
+            continue
+        a, b = ref.get(t["name"]) or [], t.get("data") or []
+        if not a or not b:
+            continue
+        m0, m1 = float(np.median(a)), float(np.median(b))
+        r = m1 / m0 if m0 else float("inf")
+        off = not (1 / max_ratio <= r <= max_ratio)
+        rows.append({"test": t["name"], "reference_median": m0, "median": m1, "ratio": round(r, 2), "off": off})
+        if off:
+            bad.append(f"{t['name']} x{r:.1f}")
+    if not rows:
+        return None, "no comparable test data (e.g. simulator)", rows
+    return not bad, (f"off by >{max_ratio:g}x: {', '.join(bad)}" if bad else
+                     "medians within " + f"{max_ratio:g}x of reference: " + ", ".join(f"x{r['ratio']}" for r in rows)), rows
+
+
 def input_method(ctx) -> str:
     """Best way to get a quiet input on this firmware (same order as the noise test)."""
     from .noise import pick_method

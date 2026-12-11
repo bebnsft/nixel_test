@@ -130,6 +130,12 @@ class Rig:
     def stream(self, seconds: float, on_block, block_s: float = 0.25): ...
     def impedance(self, electrode_ids: list[int]): ...
     def self_test(self) -> dict: ...
+    def applied_lna(self, since_s: float) -> dict | None:
+        """What the firmware really applied at the last start (gain, corners), or None if unknown."""
+        return None
+    def recent_logs(self, since_s: float) -> list[tuple[int, str]] | None:
+        """(timestamp_ns, message) of the device's own log lines from the last since_s seconds; None if unavailable."""
+        return None
     def settings_schema(self) -> list[dict]: ...
     def taps(self) -> list[dict]: ...
     def close(self): ...
@@ -242,6 +248,32 @@ class SynapseRig(Rig):
         st = self.dev.start_with_status()
         return st is not None and st.code == 0
 
+    def recent_logs(self, since_s: float):
+        r = self.dev.get_logs(log_level="INFO", since_ms=int(since_s * 1000))
+        if r is None:
+            return None
+        return [(int(getattr(e, "timestamp_ns", 0)), e.message) for e in r.entries]
+
+    def applied_lna(self, since_s: float):
+        """Parse the firmware's own START log line, e.g.
+        'Nixel512 LNA Corners: 57.00 - 4365.00. LNA gain: 200.00 VpV'. The configure read-back only echoes the
+        request; on firmware 3164583911 the requested gain is ignored (always 200 V/V), so this is the real value."""
+        import re
+
+        r = self.dev.get_logs(log_level="INFO", since_ms=int(since_s * 1000) + 1000)
+        if r is None:
+            return None
+        pat = re.compile(r"LNA Corners: ([\d.]+) - ([\d.]+)\. LNA gain: ([\d.]+) VpV")
+        last = None
+        for e in r.entries:
+            m = pat.search(e.message)
+            if m:
+                last = m
+        if last is None:
+            return None
+        return {"lna_low_applied_hz": float(last.group(1)), "lna_high_applied_hz": float(last.group(2)),
+                "lna_gain_applied": float(last.group(3))}
+
     def stop(self):
         st = self.dev.stop_with_status()
         return st is not None and st.code == 0
@@ -348,6 +380,22 @@ class SynapseRig(Rig):
 
         return self.dev.query(QueryRequest(**kw))
 
+    def _stream(self, req, timeout=None):
+        """Yield StreamQuery responses and always cancel the call afterwards. The SciFi runs one query at a time;
+        an abandoned stream keeps it busy (next query: kQueryFailed 7, then kFailedPrecondition 3)."""
+        from synapse.api.query_pb2 import StreamQueryResponse
+        from synapse.api.status_pb2 import StatusCode
+        import grpc
+
+        call = self.dev.rpc.StreamQuery(req, timeout=timeout)
+        try:
+            for r in call:
+                yield r
+        except grpc.RpcError as e:
+            yield StreamQueryResponse(code=StatusCode.kQueryFailed, message=f"{e.code().name}: {e.details()}")
+        finally:
+            call.cancel()
+
     def impedance(self, electrode_ids):
         """Yields (electrode_id, magnitude_ohm, phase_deg, ok, message) as results stream in."""
         from synapse.api.query_pb2 import ImpedanceQuery, QueryRequest, StreamQueryRequest
@@ -355,7 +403,7 @@ class SynapseRig(Rig):
         req = StreamQueryRequest(request=QueryRequest(
             query_type=QueryRequest.kImpedance,
             impedance_query=ImpedanceQuery(peripheral_id=self.peripheral_id, electrode_ids=list(electrode_ids))))
-        for r in self.dev.stream_query(req):
+        for r in self._stream(req):
             ok = r.code == 0
             for m in r.impedance.measurements:
                 yield m.electrode_id, m.magnitude, m.phase, ok, r.message
@@ -364,16 +412,31 @@ class SynapseRig(Rig):
                     yield e, float("nan"), float("nan"), False, r.message or "query failed"
                 return
 
-    def self_test(self):
-        from synapse.api.query_pb2 import QueryRequest, SelfTestQuery
+    def self_test(self, timeout_s=900):
+        """Slow on the real NYX1: the firmware walks one nixel at a time (~1.3 s each, ~5.5 min for 256)."""
+        from synapse.api.query_pb2 import QueryRequest, SelfTestQuery, StreamQueryRequest
 
-        r = self._query(query_type=QueryRequest.kSelfTest, self_test_query=SelfTestQuery(peripheral_id=self.peripheral_id))
-        if r is None:
-            return {"ok": False, "tests": [], "message": "no response"}
-        s = r.self_test_response
-        return {"ok": bool(s.all_passed), "message": r.status.message,
-                "tests": [{"name": t.test_name, "passed": t.passed, "report": t.test_report, "data": list(t.test_data)}
-                          for t in s.tests]}
+        # Self-test is a streaming query (as in `synapsectl query`); the unary Query() is refused (code 3).
+        # Nixel512Peripheral: "Cannot run self test while recording is active" -> configure, self-test, then start
+        if self.state() == "kRunning":
+            return {"ok": None, "skipped": True, "tests": [], "message": "skipped: device recording (stop first)"}
+        req = StreamQueryRequest(request=QueryRequest(
+            query_type=QueryRequest.kSelfTest, self_test_query=SelfTestQuery(peripheral_id=self.peripheral_id)))
+        tests, all_passed, msgs = [], True, []
+        for r in self._stream(req, timeout=timeout_s):
+            if not r:
+                break
+            if r.code != 0:
+                return {"ok": False, "tests": tests, "message": f"error {r.code}: {r.message} (state {self.state()})"}
+            if r.message:
+                msgs.append(r.message)
+            if r.HasField("self_test"):
+                all_passed &= bool(r.self_test.all_passed)
+                tests += [{"name": t.test_name, "passed": t.passed, "report": t.test_report, "data": list(t.test_data)}
+                          for t in r.self_test.tests]
+        if not tests:
+            return {"ok": False, "tests": [], "message": "; ".join(msgs) or "no self-test results streamed"}
+        return {"ok": all_passed and all(t["passed"] for t in tests), "message": "; ".join(msgs), "tests": tests}
 
     def settings_schema(self):
         from synapse.api.device_pb2 import SettingDescriptor

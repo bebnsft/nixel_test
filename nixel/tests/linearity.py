@@ -18,6 +18,7 @@ from .common import fs_v, needs_registers, record, route_test_dac, square_wave
 
 def run(ctx):
     if not needs_registers(ctx, "linearity"):
+        ctx.skipped = "needs register access (on-chip test DAC)"
         _report(ctx, [], [], {})
         return []
     lc, regs = ctx.cfg["linearity"], ctx.regs
