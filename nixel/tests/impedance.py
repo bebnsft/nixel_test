@@ -45,8 +45,27 @@ def run(ctx):
                     f"{', retried' if retry and failed else ''}, {time.time() - t0:.1f}s"
                     + (f"; first message: {got[failed[0]][3]!r}" if failed and failed[0] in got else ""))
 
-    stats = summarize(meas, lay, ic["medium"], ic["qc"])
     ctx.run.add("impedance_measurement", meas)
+    if meas and not any(m["ok"] for m in meas):
+        # The device flagged every measurement (on a dry array: "Bad waveform", values ~4.7 MOhm at -81 deg on every
+        # electrode, i.e. the on-chip path, not the electrodes). There is nothing valid to summarise per electrode, and
+        # the schema rightly refuses an empty magnitude column, so report it instead of producing a table error.
+        reasons = sorted({m["message"] for m in meas})
+        mags = np.array([m["magnitude_ohm"] for m in meas], float)
+        phs = np.array([m["phase_deg"] for m in meas], float)
+        fin = np.isfinite(mags)
+        ctx.flag_invalid(f"the device flagged all {len(meas)} impedance measurements as failed ({'; '.join(reasons)[:200]}); "
+                         "raw values kept in impedance_measurement for reference, no per-electrode QC")
+        lines = ["# Impedance", "", f"Medium: {ic['medium']}. **No valid measurements**: the device flagged every one.", "",
+                 *[f"- Device reason: {r}" for r in reasons], "",
+                 (f"Raw values despite the flag: median {np.median(mags[fin]) / 1e6:.2f} MOhm "
+                  f"(5-95 %: {np.percentile(mags[fin], 5) / 1e6:.2f}-{np.percentile(mags[fin], 95) / 1e6:.2f}), "
+                  f"phase median {np.nanmedian(phs):.1f} deg. Uniform, capacitive values on a dry array most likely "
+                  "measure the chip and carrier, not the electrodes.") if fin.any() else "No values returned.", "",
+                 f"Duration {time.time() - t_start:.0f} s."]
+        (ctx.out / "summary.md").write_text("\n".join(lines) + "\n")
+        return meas
+    stats = summarize(meas, lay, ic["medium"], ic["qc"])
     ctx.run.add("impedance_electrode", stats)
     _report(ctx, meas, stats, time.time() - t_start)
     return stats
