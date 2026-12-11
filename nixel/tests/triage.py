@@ -83,7 +83,8 @@ def run(ctx):
             bad = [t["name"] for t in st.get("tests", []) if not t.get("passed")]
             step("SciFi self-test", st.get("ok") and not bad, f"failed: {bad}" if bad else (st.get("message") or "all passed"))
             if tc.get("self_test_reference") and st.get("tests"):
-                ok_ref, detail, rows = self_test_vs_reference(st, tc["self_test_reference"], tc.get("self_test_max_ratio", 2.0))
+                ok_ref, detail, rows = self_test_vs_reference(st, tc["self_test_reference"], tc.get("self_test_max_ratio", 2.0),
+                                                              exclude=tc.get("self_test_reference_exclude", []))
                 (ctx.out / "self_test_vs_reference.json").write_text(json.dumps(rows, indent=1))
                 if ok_ref is None:
                     ctx.log(f"      self-test vs reference skipped: {detail}")
@@ -114,7 +115,8 @@ def run(ctx):
         sd = x.std(0)
         live = int(np.sum(sd > 0))
         from nixel_data.analysis.offsets import clip_stats, code_range   # unsigned codes, span ~clk/fs, not 2^bits
-        lo, hi, _ = code_range(x, bits, ctx.cfg["chip"].get("code_range", "auto"))
+        from .common import code_range_spec
+        lo, hi, _ = code_range(x, bits, code_range_spec(ctx, bb.sample_rate_hz))
         rail = int(np.sum(clip_stats(x, lo, hi, ctx.cfg.get("offsets", {}).get("clip_frac", 0.01))))
         allzero = bool(np.all(x == 0))
         detail = (f"{label}: {live}/{x.shape[1]} channels with signal, {rail} clipped at a rail, all-zero={allzero}, "

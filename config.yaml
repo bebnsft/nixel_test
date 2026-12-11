@@ -27,8 +27,10 @@ layout:
 
 chip:
   adc_full_scale_v: 1.6           # assumed ADC input span (ramp swing <= 1.8 V - 0.2 V); only used for 'nominal' gain
-  # Raw code range. The real chip streams unsigned codes spanning ~75-5078 at 16 kHz/12-bit (80 MHz clock), not 0-4095.
-  code_range: "auto"              # auto | signed | [lo, hi]  (hi null = estimate from data)
+  # Raw code range. Single-slope ADC: codes run 0 .. line_time = fpga_clock / sample_rate - 1 (datasheet p.18),
+  # i.e. 0-4999 at 16 kHz and 0-2499 at 32 kHz with the 80 MHz clock, not 0-4095. Mid-scale is half of that.
+  code_range: "clock"             # clock | auto | signed | [lo, hi]   (the simulator always uses auto: signed codes)
+  fpga_clock_hz: 80000000         # SciFi setting fpga_clock_freq_hz; the pre-run check warns if the device differs
   # The firmware sets gain from the filter-corner pair and ignores the gain field (tested 2026-12-10: gain 200 with
   # 4-20400 Hz applied 12.5 V/V; gain 12.5 with 57-13489 Hz applied 200 V/V). A gain request without corners uses the
   # pair below; any datasheet pair can be requested directly (nyx1.VALIDATED_PAIRS). Headstage offers 13/138/179/200.
@@ -108,6 +110,9 @@ noise:
   outlier_z: 4.0
   save_raw: "baseline"            # all | baseline | none — raw HDF5 per noise config
   pickup_ratio: 1.5               # as-is noise above this x the self-test amplifier noise = "pickup-dominated" (flagged)
+  mains_hz: 60.0                  # for the per-channel mains-pickup measurement (+ harmonics)
+  pickup_share: 0.5               # pickup channel: mains is >= this share of its noise ...
+  pickup_ratio_vs_median: 2.0     # ... and its total noise is >= this x the median channel
   sweep:
     gain: [12.5, 25.0, 40.0, 66.7, 100.0]   # preset corners per gain: gain and bandwidth change together
     bandwidth: [[57, 13489], [154, 13489], [457, 13489]]   # validated at baseline gain 200 (datasheet p.36)
@@ -155,6 +160,8 @@ triage:                           # walk chip -> SciFi -> host link by link
   # Firmware self-test pass/fail is very loose: also compare each test's median with a known-good run.
   self_test_reference: "reference/selftest_SFI2-0-260574_20261210-1408.json"   # fresh boot, all good; null = skip
   self_test_max_ratio: 2.0        # fail if any test's median is more than 2x off (either way) from the reference
+  self_test_reference_exclude:    # not compared: on a dry array this is floating-input pickup, which tracks the room
+    - "Ref Electrode Grounded PBS Noise Measurement Test"   # (27-79 uV between runs on 2026-12-10, 8.6 uV at 22:52)
 
 offsets:                          # Synapse tier; also a dead-chip triage
   gains: [12.5, 25.0, 40.0, 66.7, 100.0, 200.0]   # preset corners per gain (AC-coupled, so the offset split still works)

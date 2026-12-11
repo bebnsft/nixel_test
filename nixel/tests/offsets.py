@@ -12,7 +12,7 @@ import numpy as np
 from nixel_data.analysis import offsets as off
 
 from ..report import heatmap, hist, md_table
-from .common import fs_v, input_method, record, start_quiet
+from .common import code_range_spec, fs_v, input_method, record, start_quiet
 
 
 def _selftest_lsb(ctx):
@@ -46,7 +46,7 @@ def run(ctx):
         cc = ctx.config_cols(bb, rb, "gain")
         rid = ctx.run.save_recording(rec, f"G{g:g}", extra=cc) if oc.get("save_raw", False) else None
         rs = off.offset_rows(rec, bits, fs_v(ctx), oc["discard_s"], lay, oc["rail_frac"], oc["outlier_z"],
-                             range_spec=ctx.cfg["chip"].get("code_range", "auto"), clip_frac=oc.get("clip_frac", 0.01),
+                             range_spec=code_range_spec(ctx, bb.sample_rate_hz), clip_frac=oc.get("clip_frac", 0.01),
                              adc_lsb_uv=_selftest_lsb(ctx))
         for r in rs:
             r.update(cc, recording_id=rid, input_condition=method)

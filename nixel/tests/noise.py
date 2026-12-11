@@ -82,6 +82,76 @@ def _amp_section(ctx, rows, src):
             "Map: `amp_noise_selftest_map.png` · data: `amp_noise_selftest.csv`", ""]
 
 
+def mains_pickup(rec, codes_per_uv, mains_hz: float = 60.0, n_harm: int = 15) -> list[dict]:
+    """Per channel: rms of mains + harmonics (µV, input-referred) and its share of the channel's total variance.
+    Narrowband hum through the electrodes is what puts a minority of channels far above the median on a dry array."""
+    from scipy import signal as ss
+
+    x = np.asarray(rec.data, float)
+    x = x - x.mean(0)
+    fs = float(rec.fs)
+    f, p = ss.welch(x, fs=fs, nperseg=int(min(len(x), 2 * fs)), axis=0)
+    df = f[1] - f[0]
+    mask = np.zeros_like(f, bool)
+    for k in range(1, n_harm + 1):
+        if k * mains_hz < fs / 2:
+            mask |= np.abs(f - k * mains_hz) <= 1.0
+    mains = np.sqrt(p[mask].sum(0) * df)
+    total = np.sqrt(p.sum(0) * df)
+    cpu = np.broadcast_to(np.asarray(codes_per_uv, float), mains.shape)
+    return [{"mains_uv": float(m / c) if c else np.nan, "mains_share": float((m / t) ** 2) if t else np.nan}
+            for m, t, c in zip(mains, total, cpu)]
+
+
+def _pickup_section(ctx, rows, pick, base_rows) -> list[str]:
+    """Identify pickup channels at baseline; write pickup_channels.csv + map; return summary lines with clean stats."""
+    import csv
+
+    nc, lay, out = ctx.cfg["noise"], ctx.layout, ctx.out
+    med = float(np.nanmedian([r["vrms_full_uv"] for r in base_rows]))
+    share_min, ratio_min = nc.get("pickup_share", 0.5), nc.get("pickup_ratio_vs_median", 2.0)
+    pk = []
+    for r, m in zip(base_rows, pick):
+        if m["mains_share"] >= share_min and r["vrms_full_uv"] >= ratio_min * med:
+            pk.append({"channel": r["channel"], "electrode_id": r["electrode_id"], "reference_id": r["reference_id"],
+                       "nixel": r["nixel"], "panel": lay.split(r["electrode_id"])[0], "vrms_full_uv": round(r["vrms_full_uv"], 2),
+                       "mains_uv": round(m["mains_uv"], 2), "mains_share": round(m["mains_share"], 3)})
+    with open(out / "pickup_channels.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["channel", "electrode_id", "reference_id", "nixel", "panel", "vrms_full_uv",
+                                          "mains_uv", "mains_share"])
+        w.writeheader()
+        w.writerows(pk)
+    vals = {}
+    for r, m in zip(base_rows, pick):
+        vals[r["electrode_id"]] = m["mains_uv"]
+        if r["reference_id"] not in (r["electrode_id"], None, -1):
+            vals.setdefault(r["reference_id"], m["mains_uv"])
+    heatmap(lay, vals, out / "mains_pickup_map.png", f"Mains pickup per channel ({nc.get('mains_hz', 60):g} Hz + harmonics)",
+            "µVrms (log10)", log10=True, flags=[p["electrode_id"] for p in pk])
+    bad = {p["channel"] for p in pk}
+    stats = []
+    for key in dict.fromkeys(r["config_key"] for r in rows):
+        s = [r for r in rows if r["config_key"] == key and not r["flat"]]
+        allv = np.array([r["vrms_full_uv"] for r in s])
+        cln = np.array([r["vrms_full_uv"] for r in s if r["channel"] not in bad])
+        if len(allv):
+            stats.append({"config": key, "gain_rb": s[0]["gain_rb"], "all: median": round(float(np.median(allv)), 2),
+                          "all: p95": round(float(np.percentile(allv, 95)), 1),
+                          "clean: median": round(float(np.median(cln)), 2) if len(cln) else None,
+                          "clean: p95": round(float(np.percentile(cln, 95)), 2) if len(cln) else None})
+    by_panel = np.bincount([p["panel"] for p in pk], minlength=4).tolist() if pk else [0, 0, 0, 0]
+    ctx.log(f"  pickup channels at baseline: {len(pk)} (by panel {by_panel}); clean-population stats in the report")
+    return ["## Pickup channels (reported separately)", "",
+            f"{len(pk)} of {len(base_rows)} channels at baseline: mains ({nc.get('mains_hz', 60):g} Hz + harmonics) is "
+            f">= {share_min:.0%} of their noise and their total is >= {ratio_min:g}x the median. By panel: {by_panel}. "
+            "Each channel is a nixel (even minus odd electrode): hum that reaches the two electrodes unequally doesn't cancel. "
+            "Same channels are excluded from the 'clean' columns below at every setting.", "",
+            md_table(stats, list(stats[0]) if stats else []), "",
+            md_table(sorted(pk, key=lambda p: -p["mains_uv"])[:40],
+                     ["nixel", "panel", "electrode_id", "reference_id", "vrms_full_uv", "mains_uv", "mains_share"]), "",
+            "Map: `mains_pickup_map.png` · list: `pickup_channels.csv`", ""]
+
+
 def pick_method(ctx):
     m = ctx.cfg["noise"]["method"]
     if m != "auto":
@@ -144,6 +214,7 @@ def run(ctx):
             plan.append((s, bb))
 
     all_rows, psds = [], {}
+    pickup, pickup_base = None, None
     for swept, bb in plan:
         gres = None
         if use_dac:
@@ -182,6 +253,9 @@ def run(ctx):
         cc = ctx.config_cols(bb, rb, swept)
         for r in rows:
             r.update(cc, recording_id=rid, input_condition=method, medium=medium, gain_source=gsrc)
+        if swept == "baseline":
+            pickup = mains_pickup(rec, [r["codes_per_uv"] for r in rows], nc.get("mains_hz", 60.0))
+            pickup_base = rows
         all_rows += rows
         psds[bb.key()] = (f, med_asd)
         ctx.log(f"  {bb.key()}: median full-band {np.nanmedian([r['vrms_full_uv'] for r in rows]):.2f} µVrms (gain: {gsrc})")
@@ -212,6 +286,8 @@ def run(ctx):
     else:
         ctx.log(f"  amplifier noise from self-test: not available ({src})")
         extra = [f"Amplifier noise from self-test: not available ({src}).", ""]
+    if pickup is not None and pickup_base:
+        extra = extra + _pickup_section(ctx, all_rows, pickup, pickup_base)
     if ctx.invalid:
         extra = ["## Validity", ""] + [f"- **Invalid:** {m}" for m in ctx.invalid] + [""] + extra
     summ.write_text(head + "\n\n" + "\n".join(extra) + "\n" + rest)

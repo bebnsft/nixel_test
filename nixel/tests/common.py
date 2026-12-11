@@ -46,6 +46,16 @@ def self_test_first(ctx) -> dict:
     return st
 
 
+def code_range_spec(ctx, fs_hz: float):
+    """What to pass as range_spec for the offsets/triage code range. 'clock' -> [0, clk/fs - 1] (datasheet line time);
+    the simulator streams signed codes, so it always gets 'auto'."""
+    spec = ctx.cfg["chip"].get("code_range", "auto")
+    if ctx.sim or spec != "clock":
+        return "auto" if spec == "clock" else spec
+    clk = float(ctx.cfg["chip"].get("fpga_clock_hz") or 0)
+    return [0, clk / float(fs_hz) - 1] if clk > 0 else "auto"
+
+
 def check_sweep_applied(ctx, rows, swept: str, req_key: str = "gain_req", applied_key: str = "gain_rb") -> bool:
     """Flag a sweep whose requested values changed but whose applied values didn't (e.g. firmware ignoring gain).
     Returns True if the sweep really varied."""
@@ -59,7 +69,7 @@ def check_sweep_applied(ctx, rows, swept: str, req_key: str = "gain_req", applie
     return True
 
 
-def self_test_vs_reference(st: dict, ref_path, max_ratio: float) -> tuple[bool, str, list]:
+def self_test_vs_reference(st: dict, ref_path, max_ratio: float, exclude=()) -> tuple[bool, str, list]:
     """Compare per-test medians of a self-test with a known-good one. Returns (ok, detail, rows); ok None = nothing to compare."""
     import json
     from pathlib import Path
@@ -72,6 +82,8 @@ def self_test_vs_reference(st: dict, ref_path, max_ratio: float) -> tuple[bool, 
     ref = {t["name"]: t.get("data") or [] for t in json.load(open(p)).get("tests", [])}
     rows, bad = [], []
     for t in st.get("tests", []):
+        if t["name"] in exclude:                   # e.g. floating-input pickup: measures the room, not the chip
+            continue
         a, b = ref.get(t["name"]) or [], t.get("data") or []
         if not a or not b:
             continue
