@@ -22,11 +22,20 @@ class Ctx:
     notes: list = field(default_factory=list)
     run: object = None              # nixel_data.store.Run — tables + raw recordings go here
     source: str = "device"          # device | sim | synthetic
+    invalid: list = field(default_factory=list)    # results known to be wrong (marked in the manifest + report)
+    skipped: str = ""               # set by a test that decides not to run (reason)
 
     def note(self, msg: str):
         self.notes.append(msg)
         if self.run is not None:
             self.run.note(msg)
+
+    def flag_invalid(self, msg: str):
+        """Mark a result as known-invalid: logged, kept in the report notes and in the manifest entry."""
+        if msg not in self.invalid:
+            self.invalid.append(msg)
+            self.log(f"  INVALID: {msg}")
+            self.note(f"INVALID: {msg}")
 
     def note_once(self, msg: str):
         if msg not in self.notes:
@@ -58,6 +67,24 @@ class Ctx:
             input(f"\n>>> {msg}\n    Press Enter when ready ")
 
     def bb(self, **ov) -> BBConfig:
+        """Baseline + overrides. On this firmware the corner pair sets the gain (nyx1.VALIDATED_PAIRS), so:
+        a gain override without corners takes that gain's preset corners (chip.gain_presets), and a corner override
+        without gain is labelled with the gain the firmware will apply for that pair."""
+        from . import nyx1
+
+        presets = {float(k): v for k, v in (self.cfg.get("chip", {}).get("gain_presets") or {}).items()}
+        corners_given = "low_cutoff_hz" in ov or "high_cutoff_hz" in ov
+        if presets and "gain" in ov and not corners_given:
+            base = self.cfg["baseline"]
+            g = float(ov["gain"])
+            if nyx1.pair_gain(base["low_cutoff_hz"], base["high_cutoff_hz"]) != round(g, 2) and g in presets:
+                ov = {**ov, "low_cutoff_hz": float(presets[g][0]), "high_cutoff_hz": float(presets[g][1])}
+        elif presets and corners_given and "gain" not in ov:
+            lo = ov.get("low_cutoff_hz", self.cfg["baseline"]["low_cutoff_hz"])
+            hi = ov.get("high_cutoff_hz", self.cfg["baseline"]["high_cutoff_hz"])
+            pg = nyx1.pair_gain(lo, hi)
+            if pg is not None:
+                ov = {**ov, "gain": pg}
         b = {**self.cfg["baseline"], **ov}
         scheme = b.pop("channel_scheme")
         n = b.pop("n_channels", None)

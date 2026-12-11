@@ -61,6 +61,9 @@ def run(ctx):
                 f"spread (p95-p5) {np.subtract(*np.percentile([r['offset_mv_adc'] for r in rs], [95, 5])):.1f} mV, "
                 f"min headroom {min(r['headroom_pct_fs'] for r in rs):.1f} % FS, flags {flags or 'none'}")
     ctx.rig.stop()
+    from .common import check_sweep_applied
+    if not check_sweep_applied(ctx, rows, "gain"):
+        ctx.note("constant vs gain-scaling split skipped: the gain never changed")
     model = off.offset_model(rows)
     for m in model:
         m.setdefault("nixel", lay.nixel_of(m["electrode_id"]))

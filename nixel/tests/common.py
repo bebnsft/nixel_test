@@ -46,6 +46,19 @@ def self_test_first(ctx) -> dict:
     return st
 
 
+def check_sweep_applied(ctx, rows, swept: str, req_key: str = "gain_req", applied_key: str = "gain_rb") -> bool:
+    """Flag a sweep whose requested values changed but whose applied values didn't (e.g. firmware ignoring gain).
+    Returns True if the sweep really varied."""
+    rs = [r for r in rows if r.get("swept") in (swept, "baseline")]
+    req = {r.get(req_key) for r in rs if r.get(req_key) is not None}
+    app = {round(float(r[applied_key]), 3) for r in rs if r.get(applied_key) is not None}
+    if len(req) > 1 and len(app) == 1:
+        ctx.flag_invalid(f"{swept} sweep: requested {sorted(req)} but the firmware applied {app.pop():g} every time; "
+                         f"rows labelled by {swept} are all the same setting")
+        return False
+    return True
+
+
 def self_test_vs_reference(st: dict, ref_path, max_ratio: float) -> tuple[bool, str, list]:
     """Compare per-test medians of a self-test with a known-good one. Returns (ok, detail, rows); ok None = nothing to compare."""
     import json

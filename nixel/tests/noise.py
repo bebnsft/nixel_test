@@ -23,6 +23,7 @@ from nixel_data.analysis import noise as noise_an
 from nixel_data.recording import Recording
 
 from .. import nyx1
+from .common import check_sweep_applied
 from ..report import heatmap, md_table, series_plot
 
 
@@ -169,9 +170,10 @@ def run(ctx):
                                            "input_condition": method, "medium": medium})
         bits = rb.get("bit_width") or bb.bit_width
         cpv, gsrc = noise_an.codes_per_v_from(rec, per_channel=gres["codes_per_v"] if gres else None,
-                                              nominal_gain_vv=rb.get("gain") or bb.gain,
+                                              nominal_gain_vv=rb.get("lna_gain_applied") or rb.get("gain") or bb.gain,
                                               adc_fs_v=ctx.cfg["chip"]["adc_full_scale_v"], bits=bits)
-        rows, (f, med_asd) = noise_an.noise_rows(rec, cpv, (rb.get("low_cutoff_hz"), rb.get("high_cutoff_hz")),
+        rows, (f, med_asd) = noise_an.noise_rows(rec, cpv, (rb.get("lna_low_applied_hz", rb.get("low_cutoff_hz")),
+                                                       rb.get("lna_high_applied_hz", rb.get("high_cutoff_hz"))),
                                                  {k: tuple(v) for k, v in nc["bands_hz"].items()}, nc["psd_resolution_hz"], lay)
         save = nc.get("save_raw", "baseline")
         rid = None
@@ -185,6 +187,7 @@ def run(ctx):
         ctx.log(f"  {bb.key()}: median full-band {np.nanmedian([r['vrms_full_uv'] for r in rows]):.2f} µVrms (gain: {gsrc})")
     rig.stop()
 
+    check_sweep_applied(ctx, all_rows, "gain")
     base = [r for r in all_rows if r["swept"] == "baseline"]
     flagged = noise_an.flag_rows(base, nc["outlier_z"])
     for r in all_rows:
@@ -195,12 +198,22 @@ def run(ctx):
     summ = ctx.out / "summary.md"
     text = summ.read_text()
     head, _, rest = text.partition("\n\n")                # keep the "# Noise" title first
+    if amp and method == "as_is" and base:
+        a_med = float(np.median([r["vrms_uv"] for r in amp]))
+        m_med = float(np.nanmedian([r["vrms_full_uv"] for r in base]))
+        lim = nc.get("pickup_ratio", 1.5)
+        if a_med > 0 and m_med > lim * a_med:
+            ctx.flag_invalid(f"as-is noise ({m_med:.1f} µVrms median) is {m_med / a_med:.1f}x the self-test amplifier noise "
+                             f"({a_med:.1f} µVrms): it measures electrode pickup, not the amplifier. Use the self-test value "
+                             "for amplifier noise.")
     if amp:
         ctx.log(f"  amplifier noise (self-test, grounded): median {np.median([r['vrms_uv'] for r in amp]):.2f} µVrms ({src})")
         extra = _amp_section(ctx, amp, src) + (["## Measured through the electrodes", ""] if method == "as_is" else [])
     else:
         ctx.log(f"  amplifier noise from self-test: not available ({src})")
         extra = [f"Amplifier noise from self-test: not available ({src}).", ""]
+    if ctx.invalid:
+        extra = ["## Validity", ""] + [f"- **Invalid:** {m}" for m in ctx.invalid] + [""] + extra
     summ.write_text(head + "\n\n" + "\n".join(extra) + "\n" + rest)
     return all_rows
 

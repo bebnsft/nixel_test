@@ -133,6 +133,9 @@ class Rig:
     def applied_lna(self, since_s: float) -> dict | None:
         """What the firmware really applied at the last start (gain, corners), or None if unknown."""
         return None
+    def recent_logs(self, since_s: float) -> list[tuple[int, str]] | None:
+        """(timestamp_ns, message) of the device's own log lines from the last since_s seconds; None if unavailable."""
+        return None
     def settings_schema(self) -> list[dict]: ...
     def taps(self) -> list[dict]: ...
     def close(self): ...
@@ -245,7 +248,11 @@ class SynapseRig(Rig):
         st = self.dev.start_with_status()
         return st is not None and st.code == 0
 
-    _LNA_RE = None
+    def recent_logs(self, since_s: float):
+        r = self.dev.get_logs(log_level="INFO", since_ms=int(since_s * 1000))
+        if r is None:
+            return None
+        return [(int(getattr(e, "timestamp_ns", 0)), e.message) for e in r.entries]
 
     def applied_lna(self, since_s: float):
         """Parse the firmware's own START log line, e.g.

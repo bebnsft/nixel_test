@@ -103,7 +103,7 @@ class SimRig(Rig):
         g = nyx1.GAIN_CAP_VV[self._fw["gc"]]
         return ADC_FS_V / 2 ** self.cfg.bit_width / g * 1e6
 
-    gain_ignored = False                    # True mimics firmware 3164583911: requested gain ignored, 200 V/V applied
+    gain_ignored = False                    # True mimics firmware 3164583911: gain field ignored, gain set by the corner pair
 
     def applied_lna(self, since_s: float):
         if self._state != "kRunning" or not self.cfg:
@@ -120,7 +120,11 @@ class SimRig(Rig):
             return False, f"unsupported sample_rate/bit_width {fs} Hz / {bits} b", {}
         if any(e == r for _, e, r in cfg.channels) and not self.same_electrode_ok:
             return False, "electrode_id == reference_id not allowed", {}
-        gc = 0 if self.gain_ignored else nyx1.nearest_gain_cap(cfg.gain)
+        if self.gain_ignored:
+            pg = nyx1.pair_gain(cfg.low_cutoff_hz, cfg.high_cutoff_hz)
+            gc = nyx1.nearest_gain_cap(pg) if pg else 0
+        else:
+            gc = nyx1.nearest_gain_cap(cfg.gain)
         hp = min(nyx1.HP_CODES, key=lambda h: abs(np.log(hp_corner(gc, h) / max(cfg.low_cutoff_hz, 0.1))))
         lp = min(LP_HZ, key=lambda k: abs(np.log(LP_HZ[k] / cfg.high_cutoff_hz)))
         self.cfg = cfg

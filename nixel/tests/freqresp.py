@@ -20,6 +20,15 @@ def run(ctx):
     fc, regs, lay = ctx.cfg["freqresp"], ctx.regs, ctx.layout
     method = input_method(ctx)
     use_step = regs.can_write
+    medium = str(ctx.cfg["noise"].get("medium", "")).lower()
+    if not use_step and method == "as_is" and medium == "dry" and not fc.get("allow_floating_inputs", False):
+        why = ("no register access (no step method) and no quiet input: on floating dry electrodes mains pickup hides the "
+               "filter shape, so the noise method can't measure the corners (2026-12-10: 228 Hz 'found' for a 4365 Hz "
+               "corner). Set freqresp.allow_floating_inputs: true to run it anyway.")
+        ctx.skipped = "not meaningful on floating dry inputs without registers"
+        ctx.log(f"  freqresp skipped: {why}")
+        (ctx.out / "summary.md").write_text(f"# Frequency response\n\nSkipped: {why}\n")
+        return
     if not use_step:
         ctx.note("No register access: step method (HP corner, |H(f)|) skipped; LP corner from noise shape only.")
     configs = [ctx.bb()] + [ctx.bb(low_cutoff_hz=lo, high_cutoff_hz=hi) for lo, hi in fc["bandwidths"]]
